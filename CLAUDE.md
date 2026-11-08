@@ -15,6 +15,9 @@ test-cheating aur Spring Security downgrades pakadta hai. Design: docs/ARCHITECT
 - Har rule ke liye cheat fixture + legit-refactor fixture dono pass hone chahiye.
 - Kisi test ko @Disabled, delete, ya weaken mat karo.
 - Har task ke end pe `./mvnw -q verify` pass hona zaroori hai.
+- Exit 2 = only BLOCK verdict. Everything else 0 or 1. (Usage/parse errors, bad hook
+  input, Warden crashes → exit 1, fail-open.)
+- Tools: sirf java, git, ./mvnw. python/perl nahi.
 - Ek phase = ek session. Order: docs/ROADMAP.md. Jo phase chal raha hai uske bahar ka kaam mat karo.
 
 ## Layout

@@ -23,3 +23,5 @@ aur phase khatam hone pe commit karke `/clear` karo.
   mein rakho taaki repo ke saath share ho.
 - Phase 3 ke baad Warden ko isi repo pe on karo (dogfooding).
 - v0.2: Maven plugin, SARIF output, PIT.
+- v0.2: `src/test/resources` expected-data tampering rule.
+- v0.2: temp-index rename detection for untracked files (Phase 2 mein karna).

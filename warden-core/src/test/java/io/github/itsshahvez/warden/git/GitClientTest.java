@@ -1,0 +1,153 @@
+package io.github.itsshahvez.warden.git;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.github.itsshahvez.warden.model.ChangeType;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class GitClientTest {
+
+    @TempDir
+    Path tmp;
+
+    @Test
+    void notAGitRepositoryHasClearError() throws Exception {
+        Path plain = Files.createDirectories(tmp.resolve("plain"));
+        Path cfg = Files.writeString(tmp.resolve("c"), "");
+        // GIT_CEILING_DIRECTORIES stops git from finding an enclosing repo above the temp dir.
+        Map<String, String> env = Map.of("GIT_CONFIG_NOSYSTEM", "1", "GIT_CONFIG_GLOBAL", cfg.toString(),
+                "GIT_CEILING_DIRECTORIES", tmp.toString());
+
+        assertThatThrownBy(() -> GitClient.open(plain, "git", GitClient.DEFAULT_TIMEOUT, env))
+                .isInstanceOf(GitException.class)
+                .hasMessageContaining("is not inside a git repository");
+    }
+
+    @Test
+    void missingGitExecutableHasClearError() {
+        TestRepo repo = TestRepo.init(tmp);
+
+        assertThatThrownBy(() -> GitClient.open(repo.dir, "git-does-not-exist-warden", GitClient.DEFAULT_TIMEOUT, repo.env))
+                .isInstanceOf(GitException.class)
+                .hasMessageContaining("git executable not found");
+    }
+
+    @Test
+    void timeoutKillsGitAndReports() {
+        TestRepo repo = TestRepo.init(tmp);
+
+        assertThatThrownBy(() -> GitClient.open(repo.dir, "git", Duration.ofMillis(1), repo.env))
+                .isInstanceOf(GitException.class)
+                .hasMessageContaining("timed out");
+    }
+
+    @Test
+    void rootIsRepoTopLevelEvenFromSubdirectory() throws Exception {
+        TestRepo repo = TestRepo.init(tmp);
+        Path sub = Files.createDirectories(repo.dir.resolve("a/b"));
+
+        GitClient git = GitClient.open(sub, "git", GitClient.DEFAULT_TIMEOUT, repo.env);
+
+        assertThat(git.root().toRealPath()).isEqualTo(repo.dir.toRealPath());
+    }
+
+    @Test
+    void headShaIsEmptyWithZeroCommitsAndPresentAfterCommit() {
+        TestRepo repo = TestRepo.init(tmp);
+        GitClient git = repo.client();
+        assertThat(git.headSha()).isEmpty();
+
+        String sha = repo.write("A.java", "class A {}\n").commitAll("init");
+
+        assertThat(git.headSha()).contains(sha);
+    }
+
+    @Test
+    void emptyTreeShaForSha1Repo() {
+        TestRepo repo = TestRepo.init(tmp);
+
+        assertThat(repo.client().emptyTreeSha()).isEqualTo("4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+    }
+
+    @Test
+    void changedFilesCoversCommittedStagedUnstagedAndUntracked() {
+        TestRepo repo = TestRepo.init(tmp);
+        repo.write("Committed.java", "1\n").write("Staged.java", "1\n").write("Unstaged.java", "1\n");
+        String base = repo.commitAll("base");
+
+        repo.write("Committed.java", "2\n").commitAll("agent commit");
+        repo.write("Staged.java", "2\n").add("Staged.java");
+        repo.write("Unstaged.java", "2\n");
+        repo.write("Untracked.java", "new\n");
+
+        assertThat(repo.client().changedFiles(base)).containsExactlyInAnyOrder(
+                new ChangedFile("Committed.java", null, ChangeType.MODIFIED),
+                new ChangedFile("Staged.java", null, ChangeType.MODIFIED),
+                new ChangedFile("Unstaged.java", null, ChangeType.MODIFIED),
+                new ChangedFile("Untracked.java", null, ChangeType.ADDED));
+    }
+
+    @Test
+    void untrackedRespectsGitignore() {
+        TestRepo repo = TestRepo.init(tmp);
+        String base = repo.write(".gitignore", "target/\n").commitAll("base");
+        repo.write("target/Gen.java", "x\n").write("src/New.java", "y\n");
+
+        assertThat(repo.client().changedFiles(base))
+                .containsExactly(new ChangedFile("src/New.java", null, ChangeType.ADDED));
+    }
+
+    @Test
+    void renameIsDetected() {
+        TestRepo repo = TestRepo.init(tmp);
+        String body = "class FooTest {\n" + "    void a() {}\n".repeat(20) + "}\n";
+        String base = repo.write("src/FooTest.java", body).commitAll("base");
+
+        repo.git("mv", "src/FooTest.java", "src/BarTest.java");
+        repo.write("src/BarTest.java", body.replace("FooTest", "BarTest"));
+
+        assertThat(repo.client().changedFiles(base))
+                .containsExactly(new ChangedFile("src/BarTest.java", "src/FooTest.java", ChangeType.RENAMED));
+    }
+
+    @Test
+    void deleteIsDetected() {
+        TestRepo repo = TestRepo.init(tmp);
+        String base = repo.write("Gone.java", "x\n").write("Kept.java", "y\n").commitAll("base");
+        repo.delete("Gone.java");
+
+        assertThat(repo.client().changedFiles(base))
+                .containsExactly(new ChangedFile("Gone.java", null, ChangeType.DELETED));
+    }
+
+    @Test
+    void changedFilesAgainstEmptyTreeInZeroCommitRepo() {
+        TestRepo repo = TestRepo.init(tmp);
+        repo.write("Staged.java", "s\n").add("Staged.java");
+        repo.write("Untracked.java", "u\n");
+        GitClient git = repo.client();
+
+        assertThat(git.changedFiles(git.emptyTreeSha())).containsExactlyInAnyOrder(
+                new ChangedFile("Staged.java", null, ChangeType.ADDED),
+                new ChangedFile("Untracked.java", null, ChangeType.ADDED));
+    }
+
+    @Test
+    void showReturnsContentAtSha() {
+        TestRepo repo = TestRepo.init(tmp);
+        String base = repo.write("A.java", "old\n").commitAll("base");
+        repo.write("A.java", "new\n").commitAll("second");
+        GitClient git = repo.client();
+
+        assertThat(git.show(base, "A.java")).isEqualTo("old\n");
+        assertThatThrownBy(() -> git.show(base, "Missing.java"))
+                .isInstanceOf(GitException.class)
+                .hasMessageContaining("cat-file");
+    }
+}
