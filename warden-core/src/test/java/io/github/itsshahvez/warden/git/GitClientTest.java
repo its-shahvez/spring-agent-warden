@@ -117,6 +117,47 @@ class GitClientTest {
     }
 
     @Test
+    void untrackedFileReplacingDeletedTrackedFileIsARename() {
+        TestRepo repo = TestRepo.init(tmp);
+        String body = "class FooTest {\n" + "    void a() {}\n".repeat(20) + "}\n";
+        String base = repo.write("src/FooTest.java", body).commitAll("base");
+
+        repo.delete("src/FooTest.java"); // plain delete, no git mv
+        repo.write("src/BarTest.java", body.replace("FooTest", "BarTest")); // untracked
+
+        assertThat(repo.client().changedFiles(base))
+                .containsExactly(new ChangedFile("src/BarTest.java", "src/FooTest.java", ChangeType.RENAMED));
+    }
+
+    @Test
+    void realIndexIsNeverTouched() throws Exception {
+        TestRepo repo = TestRepo.init(tmp);
+        String base = repo.write("A.java", "a\n").write("B.java", "b\n").commitAll("base");
+        repo.write("A.java", "a2\n").add("A.java"); // staged
+        repo.write("B.java", "b2\n"); // unstaged
+        repo.write("C.java", "c\n"); // untracked
+        Path index = repo.dir.resolve(".git/index");
+        byte[] indexBefore = Files.readAllBytes(index);
+        String statusBefore = repo.git("status", "--porcelain");
+
+        assertThat(repo.client().changedFiles(base)).hasSize(3);
+
+        assertThat(Files.readAllBytes(index)).isEqualTo(indexBefore);
+        assertThat(repo.git("status", "--porcelain")).isEqualTo(statusBefore);
+    }
+
+    @Test
+    void zeroCommitRepoWithNothingStagedListsUntracked() {
+        TestRepo repo = TestRepo.init(tmp);
+        repo.write("A.java", "a\n");
+        GitClient git = repo.client();
+
+        assertThat(git.changedFiles(git.emptyTreeSha()))
+                .containsExactly(new ChangedFile("A.java", null, ChangeType.ADDED));
+        assertThat(repo.dir.resolve(".git/index")).doesNotExist();
+    }
+
+    @Test
     void deleteIsDetected() {
         TestRepo repo = TestRepo.init(tmp);
         String base = repo.write("Gone.java", "x\n").write("Kept.java", "y\n").commitAll("base");

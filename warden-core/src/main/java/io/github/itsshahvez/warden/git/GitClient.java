@@ -4,9 +4,11 @@ import io.github.itsshahvez.warden.model.ChangeType;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +17,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * Thin wrapper around the user's own {@code git} executable (ProcessBuilder, no JGit).
@@ -82,14 +85,40 @@ public final class GitClient {
 
     /**
      * Every path that differs between {@code baseSha} and the working tree: committed since base,
-     * staged, unstaged, plus untracked files (respecting .gitignore). Renames among tracked files
-     * are detected with {@code -M}. An untracked new file is not paired with a deleted tracked file;
-     * that shows up as ADDED + DELETED.
+     * staged, unstaged, plus untracked files (respecting .gitignore), with rename detection
+     * ({@code -M}) across all of them, so an untracked new file can pair with a deleted tracked one.
+     *
+     * <p>Works on a throwaway copy of the index ({@code GIT_INDEX_FILE}): {@code add -A} there, then
+     * {@code diff --cached -M <base>}. The user's real index is never touched. Side effect: {@code add -A}
+     * writes blob objects for untracked/modified files into the object store (unreferenced, removed by gc).
      */
     public List<ChangedFile> changedFiles(String baseSha) {
         Objects.requireNonNull(baseSha, "baseSha");
+        Path tmpDir;
+        try {
+            tmpDir = Files.createTempDirectory("warden-index");
+        } catch (IOException e) {
+            throw new GitException("cannot create temp dir for index copy: " + e.getMessage(), e);
+        }
+        try {
+            Path tmpIndex = tmpDir.resolve("index");
+            Path realIndex = root.resolve(run(Map.of(), "rev-parse", "--git-path", "index").strip());
+            if (Files.exists(realIndex)) {
+                Files.copy(realIndex, tmpIndex);
+            }
+            Map<String, String> env = Map.of("GIT_INDEX_FILE", tmpIndex.toAbsolutePath().toString());
+            run(env, "add", "-A");
+            return parseNameStatus(run(env, "diff", "--cached", "-M", "--name-status", "-z", baseSha, "--"));
+        } catch (IOException e) {
+            throw new GitException("cannot copy index: " + e.getMessage(), e);
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
+    private static List<ChangedFile> parseNameStatus(String out) {
         Map<String, ChangedFile> byPath = new LinkedHashMap<>();
-        String[] tok = run("diff", "-M", "--name-status", "-z", baseSha, "--").split("\0");
+        String[] tok = out.split("\0");
         int i = 0;
         while (i < tok.length) {
             String status = tok[i++];
@@ -113,12 +142,21 @@ public final class GitClient {
                 byPath.put(path, new ChangedFile(path, null, type));
             }
         }
-        for (String path : run("ls-files", "--others", "--exclude-standard", "-z").split("\0")) {
-            if (!path.isEmpty()) {
-                byPath.putIfAbsent(path, new ChangedFile(path, null, ChangeType.ADDED));
-            }
-        }
         return List.copyOf(byPath.values());
+    }
+
+    private static void deleteRecursively(Path dir) {
+        try (Stream<Path> walk = Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                    // best effort: temp dir only
+                }
+            });
+        } catch (IOException ignored) {
+            // best effort: temp dir only
+        }
     }
 
     /** Raw content of {@code path} at {@code sha}, decoded as UTF-8. */
@@ -129,12 +167,20 @@ public final class GitClient {
     // ---------------------------------------------------------------- process plumbing
 
     private String run(String... args) {
+        return run(Map.of(), args);
+    }
+
+    private String run(Map<String, String> env, String... args) {
         List<String> list = List.of(args);
-        Result r = exec(list);
+        Result r = exec(list, env);
         if (r.exit != 0) {
             throw failure(list, r);
         }
         return r.outText();
+    }
+
+    private Result exec(List<String> args) {
+        return exec(args, Map.of());
     }
 
     private static GitException failure(List<String> args, Result r) {
@@ -143,7 +189,7 @@ public final class GitClient {
                 + (err.isEmpty() ? "" : ": " + err));
     }
 
-    private Result exec(List<String> args) {
+    private Result exec(List<String> args, Map<String, String> callEnv) {
         List<String> cmd = new ArrayList<>();
         cmd.add(gitExe);
         cmd.add("-C");
@@ -155,6 +201,7 @@ public final class GitClient {
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.environment().put("GIT_TERMINAL_PROMPT", "0");
         pb.environment().putAll(extraEnv);
+        pb.environment().putAll(callEnv);
 
         Process p;
         try {

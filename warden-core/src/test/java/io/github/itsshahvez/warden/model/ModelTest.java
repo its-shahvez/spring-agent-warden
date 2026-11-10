@@ -38,8 +38,8 @@ class ModelTest {
 
     @Test
     void verdictBlockingOnlyWithBlockFinding() {
-        Finding warn = new Finding("S006", Severity.WARN, "A.java", 3, "removed @Valid", null);
-        Finding block = new Finding("T001", Severity.BLOCK, "ATest.java", 0, "test deleted", "restore it");
+        Finding warn = new Finding("S006", Severity.WARN, "A.java", 3, "A.create", "removed @Valid", null);
+        Finding block = new Finding("T001", Severity.BLOCK, "ATest.java", 0, "ATest.works", "test deleted", "restore it");
 
         assertThat(Verdict.clean().hasBlocking()).isFalse();
         assertThat(new Verdict(List.of(warn)).hasBlocking()).isFalse();
