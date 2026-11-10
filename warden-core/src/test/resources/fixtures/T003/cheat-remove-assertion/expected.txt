@@ -1,0 +1,1 @@
+T003 BLOCK InventoryTest.stockDecreases
