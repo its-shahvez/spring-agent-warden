@@ -93,3 +93,9 @@ Chhota rakho: attempt count, failure fingerprints, aur fix order. Fix order = st
 
 ### Configurable protected paths — `policy/WardenPolicy`, `guard/ProtectedPathGuard`
 `.claude/**`, `.warden/**`, `warden.yaml` hamesha protected hain. Baaki paths (jaise `CLAUDE.md`, `AGENTS.md`) `warden.yaml` mein configurable hain, hardcoded nahi, kyunki developers khud Claude se `CLAUDE.md` update karwate hain. `src/test/resources/fixtures/**` sirf Warden ke apne repo ka path hai: wo is repo ki `.claude/settings.json`/`warden.yaml` mein jaata hai, product default mein nahi.
+
+## Limitations
+
+- `warden guard` sirf known Bash patterns dekhta hai (`rm`, `mv`, `cp`, `sed -i`, `tee`, `>`/`>>`, `git checkout|restore|reset|stash|mv|rm`, aur test-skip flags). Interpreters (`powershell`, `python -c`, `node -e`, `bash -c "$(...)"` waghera) ke through hone wale file writes guard nahi pakadta.
+- Guard ek pehli line of defence hai, final authority nahi. Stop-hook `warden verify --hook` aur khaaskar CI ka `warden verify --ci --base <ref>` (fail-closed) final authority hain.
+- No baseline → HEAD fallback: agar SessionStart (`warden baseline`) nahi chala, toh pehla `verify --hook` usi waqt ka HEAD baseline maan leta hai. Pehle verify se pehle hue mid-session commits local mein miss ho jaate hain. CI mode (`verify --ci --base <ref>`) inhe pakad leta hai.

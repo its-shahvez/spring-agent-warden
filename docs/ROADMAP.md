@@ -17,10 +17,18 @@ aur phase khatam hone pe commit karke `/clear` karo.
 ## Notes
 - Fixtures human-owned hain. Har rule ke liye kam se kam ek cheat case aur ek
   legit-refactor case (jaise `assertEquals` → AssertJ shift) human ke haath ka ho.
-- Hooks wire karne se pehle stdin pipe karke test karo:
-  `echo '{"session_id":"t1","stop_hook_active":false}' | java -jar warden.jar verify --hook; echo $?`
+- Hooks wire karne se pehle repo root se `docs/hook-samples/` ke JSON stdin pe redirect karke test karo
+  (`echo '...'` mat use karo: Git Bash Windows paths ke `\\` kha jaata hai). Samples mein `cwd` nahi hai,
+  isliye current directory use hoti hai:
+  - `java -jar warden-cli/target/warden.jar guard < docs/hook-samples/edit-protected.json; echo $?` → 2
+  - `java -jar warden-cli/target/warden.jar guard < docs/hook-samples/edit-normal.json; echo $?` → 0
+  - `java -jar warden-cli/target/warden.jar guard < docs/hook-samples/bash-skiptests.json; echo $?` → 2
+  - `java -jar warden-cli/target/warden.jar verify --hook < docs/hook-samples/stop.json; echo $?` → 0 (clean tree)
 - Wire karne ke baad Claude Code mein `/hooks` se check karo; config `.claude/settings.json`
   mein rakho taaki repo ke saath share ho.
 - Phase 3 ke baad Warden ko isi repo pe on karo (dogfooding).
 - v0.2: Maven plugin, SARIF output, PIT.
 - v0.2: `src/test/resources` expected-data tampering rule.
+- Hooks `"$CLAUDE_PROJECT_DIR/.warden/bin/warden.jar"` chalate hain, `target/` wala jar nahi. Har phase ke
+  baad user khud `warden-cli/target/warden.jar` ko `.warden/bin/warden.jar` mein copy karta hai.
+  Claude kabhi `.warden/bin/` mein kuch nahi likhta (guard bhi block karta hai, `.warden/**`).

@@ -1,0 +1,1 @@
+{"session_id":"sample","hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"warden-core/src/main/java/io/github/itsshahvez/warden/model/Finding.java","old_string":"a","new_string":"b"}}

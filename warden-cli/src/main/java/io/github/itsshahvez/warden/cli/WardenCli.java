@@ -7,7 +7,7 @@ import picocli.CommandLine;
 import picocli.CommandLine.Command;
 
 /**
- * Entry point for {@code warden.jar}. Phase 1 ships {@code baseline}; guard | verify | init |
+ * Entry point for {@code warden.jar}. Ships {@code baseline}, {@code guard} and {@code verify}; init |
  * waive | expand arrive in later phases.
  */
 @Command(
@@ -15,12 +15,12 @@ import picocli.CommandLine.Command;
         mixinStandardHelpOptions = true,
         version = "warden 0.1.0-SNAPSHOT",
         description = "Catches AI-agent test cheating and Spring Security downgrades.",
-        subcommands = {BaselineCommand.class})
+        subcommands = {BaselineCommand.class, GuardCommand.class, VerifyCommand.class})
 public final class WardenCli implements Runnable {
 
     /**
      * Exit code for Warden's own failures (bad input, usage errors, crashes): non-blocking
-     * (fail-open). Exit 2 is reserved exclusively for a BLOCK verdict from {@code verify}.
+     * (fail-open). Exit 2 is reserved exclusively for a BLOCK decision from {@code guard} or {@code verify}.
      */
     static final int EXIT_ERROR = 1;
 
@@ -51,7 +51,7 @@ public final class WardenCli implements Runnable {
         cl.setErr(new PrintWriter(err, true));
         CommandLine.IParameterExceptionHandler defaultHandler = cl.getParameterExceptionHandler();
         cl.setParameterExceptionHandler((ex, a) -> {
-            // Exit 2 is reserved for a BLOCK verdict from verify. Usage/parse errors on any
+            // Exit 2 is reserved for a BLOCK decision from guard or verify. Usage/parse errors on any
             // command (top-level or subcommand) are Warden's own errors: print as usual, exit 1.
             defaultHandler.handleParseException(ex, a);
             return EXIT_ERROR;

@@ -78,6 +78,23 @@ public final class GitClient {
         throw failure(args, r);
     }
 
+    /** Resolves {@code ref} (branch, tag, SHA, {@code origin/main}, ...) to a commit SHA. */
+    public String resolve(String ref) {
+        Objects.requireNonNull(ref, "ref");
+        if (ref.isBlank() || ref.startsWith("-")) {
+            throw new GitException("invalid ref: '" + ref + "'");
+        }
+        List<String> args = List.of("rev-parse", "--verify", "-q", ref + "^{commit}");
+        Result r = exec(args);
+        if (r.exit == 0) {
+            return r.outText().strip();
+        }
+        if (r.exit == 1 && r.err.isBlank()) {
+            throw new GitException("cannot resolve ref '" + ref + "' to a commit");
+        }
+        throw failure(args, r);
+    }
+
     /** SHA of the empty tree for this repository's object format (works for SHA-1 and SHA-256). */
     public String emptyTreeSha() {
         return run("hash-object", "-t", "tree", "--stdin").strip();

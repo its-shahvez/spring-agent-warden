@@ -1,0 +1,36 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "java -jar \"$CLAUDE_PROJECT_DIR/.warden/bin/warden.jar\" baseline"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "java -jar \"$CLAUDE_PROJECT_DIR/.warden/bin/warden.jar\" guard --protect \"**/src/test/resources/fixtures/**\""
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "java -jar \"$CLAUDE_PROJECT_DIR/.warden/bin/warden.jar\" verify --hook",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}

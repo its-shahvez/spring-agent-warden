@@ -1,6 +1,8 @@
 target/
 .warden/vault/
 .warden/state/
+.warden/bin/
+.warden/STATE.md
 
 # IDE
 .idea/

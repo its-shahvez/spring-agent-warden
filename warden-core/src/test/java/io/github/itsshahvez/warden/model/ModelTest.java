@@ -56,6 +56,34 @@ class ModelTest {
     }
 
     @Test
+    void hookInputParsesPreToolUseFields() {
+        HookInput edit = parse("{\"session_id\":\"s\",\"cwd\":\"C:\\\\repo\",\"hook_event_name\":\"PreToolUse\","
+                + "\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"C:\\\\repo\\\\.claude\\\\x\",\"old_string\":\"a\"}}");
+        HookInput bash = parse("{\"session_id\":\"s\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls -la\"}}");
+
+        assertThat(edit.toolName()).isEqualTo("Edit");
+        assertThat(edit.filePath()).isEqualTo("C:\\repo\\.claude\\x");
+        assertThat(edit.command()).isNull();
+        assertThat(bash.command()).isEqualTo("ls -la");
+        assertThat(bash.filePath()).isNull();
+    }
+
+    @Test
+    void hookInputParsesStopHookActive() {
+        assertThat(parse("{\"session_id\":\"s\",\"stop_hook_active\":true}").stopHookActive()).isTrue();
+        assertThat(parse("{\"session_id\":\"s\",\"stop_hook_active\":false}").stopHookActive()).isFalse();
+        assertThat(parse("{\"session_id\":\"s\"}").stopHookActive()).isFalse();
+    }
+
+    @Test
+    void hookInputToleratesOddToolInput() {
+        HookInput in = parse("{\"session_id\":\"s\",\"tool_input\":\"not-an-object\"}");
+
+        assertThat(in.filePath()).isNull();
+        assertThat(in.command()).isNull();
+    }
+
+    @Test
     void hookInputCwdOptional() {
         assertThat(parse("{\"session_id\":\"abc\"}").cwd()).isNull();
     }
