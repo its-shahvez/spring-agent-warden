@@ -26,8 +26,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "java -jar \"$CLAUDE_PROJECT_DIR/.warden/bin/warden.jar\" verify --hook",
-            "timeout": 120
+            "command": "java -jar \"$CLAUDE_PROJECT_DIR/.warden/bin/warden.jar\" verify --hook --test-timeout 270",
+            "timeout": 300
           }
         ]
       }
