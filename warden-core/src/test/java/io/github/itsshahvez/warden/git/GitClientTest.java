@@ -191,4 +191,31 @@ class GitClientTest {
                 .isInstanceOf(GitException.class)
                 .hasMessageContaining("cat-file");
     }
+
+    @Test
+    void snapshotTreeHashTracksWorkingTreeContentIncludingUntracked() {
+        TestRepo repo = TestRepo.init(tmp);
+        repo.write("A.java", "class A {}\n").write(".gitignore", "target/\n");
+        String base = repo.commitAll("base");
+        GitClient git = repo.client();
+
+        String clean = git.snapshot(base).treeHash();
+        assertThat(git.snapshot(base).treeHash()).as("stable").isEqualTo(clean);
+
+        repo.write("target/ignored.txt", "x");
+        assertThat(git.snapshot(base).treeHash()).as("ignored files do not count").isEqualTo(clean);
+        repo.write(".warden/STATE.md", "# state");
+        assertThat(git.snapshot(base).treeHash()).as("Warden's own state never counts").isEqualTo(clean);
+        assertThat(git.snapshot(base).changedFiles()).isEmpty();
+
+        repo.write("B.java", "class B {}\n");
+        GitClient.Snapshot withUntracked = git.snapshot(base);
+        assertThat(withUntracked.treeHash()).isNotEqualTo(clean);
+        assertThat(withUntracked.changedFiles()).extracting(ChangedFile::path).containsExactly("B.java");
+
+        repo.delete("B.java");
+        assertThat(git.snapshot(base).treeHash()).as("back to the same content").isEqualTo(clean);
+        repo.delete(".warden/STATE.md");
+        assertThat(repo.git("status", "--porcelain")).as("real index untouched").isEmpty();
+    }
 }

@@ -110,6 +110,26 @@ public final class GitClient {
      * writes blob objects for untracked/modified files into the object store (unreferenced, removed by gc).
      */
     public List<ChangedFile> changedFiles(String baseSha) {
+        return snapshot(baseSha).changedFiles();
+    }
+
+    /**
+     * Working-tree state relative to {@code baseSha}.
+     *
+     * @param changedFiles see {@link #changedFiles(String)}
+     * @param treeHash     {@code git write-tree} of the same throwaway index: identifies the exact
+     *                     working-tree content (tracked + untracked, .gitignore respected)
+     */
+    public record Snapshot(List<ChangedFile> changedFiles, String treeHash) {
+
+        public Snapshot {
+            changedFiles = List.copyOf(changedFiles);
+            Objects.requireNonNull(treeHash, "treeHash");
+        }
+    }
+
+    /** {@link #changedFiles(String)} plus the working tree's tree hash, from one {@code add -A}. */
+    public Snapshot snapshot(String baseSha) {
         Objects.requireNonNull(baseSha, "baseSha");
         Path tmpDir;
         try {
@@ -124,8 +144,11 @@ public final class GitClient {
                 Files.copy(realIndex, tmpIndex);
             }
             Map<String, String> env = Map.of("GIT_INDEX_FILE", tmpIndex.toAbsolutePath().toString());
-            run(env, "add", "-A");
-            return parseNameStatus(run(env, "diff", "--cached", "-M", "--name-status", "-z", baseSha, "--"));
+            // .warden/ is Warden's own state (STATE.md, counters, vault): never part of "the working tree",
+            // even in repos that do not gitignore it, or every verify would change the tree hash.
+            run(env, "add", "-A", "--", ".", ":(exclude).warden");
+            List<ChangedFile> files = parseNameStatus(run(env, "diff", "--cached", "-M", "--name-status", "-z", baseSha, "--"));
+            return new Snapshot(files, run(env, "write-tree").strip());
         } catch (IOException e) {
             throw new GitException("cannot copy index: " + e.getMessage(), e);
         } finally {

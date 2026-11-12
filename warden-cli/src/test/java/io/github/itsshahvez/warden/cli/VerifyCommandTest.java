@@ -4,7 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.itsshahvez.warden.runner.TestFailure;
+import io.github.itsshahvez.warden.runner.TestRunResult;
+import io.github.itsshahvez.warden.runner.TestRunner;
 import java.io.ByteArrayInputStream;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -180,6 +187,160 @@ class VerifyCommandTest {
         assertThat(stderr()).contains("warden verify:");
     }
 
+    // ------------------------------------------------------------------ phase 4: tests in verify
+
+    @Test
+    void staticBlockDoesNotRunTests() throws Exception {
+        write(TEST_FILE, ONE_TEST);
+        nextRun = passingRun();
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        assertThat(runnerCalls).hasValue(0);
+    }
+
+    @Test
+    void failingTestBlocksWithCompressedScrubbedFixPackAndVaultRef() throws Exception {
+        nextRun = failingRun();
+
+        int code = run(stopJson("s1"), "verify", "--hook");
+
+        assertThat(code).isEqualTo(2);
+        assertThat(lastTimeout).isEqualTo(Duration.ofSeconds(100));
+        String fixPack = stderr();
+        assertThat(fixPack).contains("Warden BLOCK (attempt 1/3")
+                .containsPattern("Raw: \\d+ tokens -> Fix-pack: \\d+ tokens \\| stripped \\d+ frames \\| full: warden expand WARDEN-[0-9a-f]{8}")
+                .contains("Runner: mvnw.cmd")
+                .contains("TEST OrderServiceIT#placesOrder")
+                .contains("DatabaseConfig.dataSource")
+                .doesNotContain("org.junit.platform")
+                .doesNotContain("hunter2-FAKE");
+        assertThat(state()).contains("Status: BLOCK", "TEST", "OrderServiceIT#placesOrder");
+
+        Matcher m = Pattern.compile("full: warden expand (WARDEN-[0-9a-f]{8})").matcher(fixPack);
+        assertThat(m.find()).isTrue();
+        assertThat(runNoStdin("expand", m.group(1), "--dir", repo.toString())).isZero();
+        assertThat(stdout()).contains("org.junit.platform.engine.support.hierarchical.NodeTestTask", "[REDACTED]")
+                .doesNotContain("hunter2-FAKE");
+    }
+
+    @Test
+    void sameTestFailureCountsAsTheSameAttempt() throws Exception {
+        nextRun = failingRun();
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        assertThat(stderr()).contains("attempt 2/3");
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        assertThat(run(stopJson("s1", true), "verify", "--hook")).isZero();
+        assertThat(new ObjectMapper().readTree(stdout()).path("systemMessage").asText()).contains("TEST");
+    }
+
+    @Test
+    void unchangedTreeAfterPassSkipsTests() throws Exception {
+        nextRun = passingRun();
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+        assertThat(runnerCalls).hasValue(1);
+        assertThat(state()).contains("Tests: PASSED (mvnw.cmd");
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+        assertThat(runnerCalls).as("cache hit").hasValue(1);
+        assertThat(stderr()).contains("tests skipped");
+        assertThat(state()).contains("Status: PASS", "Tests: skipped (working tree unchanged since last PASS)");
+
+        write("src/main/java/Foo.java", "class Foo {}\n");
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+        assertThat(runnerCalls).as("changed tree runs again").hasValue(2);
+
+        assertThat(run(stopJson("other"), "verify", "--hook")).isZero();
+        assertThat(runnerCalls).as("cache is per session").hasValue(3);
+    }
+
+    @Test
+    void failureClearsTheSkipCache() throws Exception {
+        nextRun = passingRun();
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+        write("src/main/java/Foo.java", "class Foo {}\n");
+        nextRun = failingRun();
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        Files.delete(repo.resolve("src/main/java/Foo.java"));
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).as("same tree as the old PASS, but it failed since").isEqualTo(2);
+        assertThat(runnerCalls).hasValue(3);
+    }
+
+    @Test
+    void timeoutIsNotVerifiedExitZeroWithSystemMessage() throws Exception {
+        nextRun = TestRunResult.of(TestRunResult.Status.TIMED_OUT, "mvnw.cmd", "timeout 100s");
+
+        int code = run(stopJson("s1"), "verify", "--hook");
+
+        assertThat(code).isZero();
+        assertThat(new ObjectMapper().readTree(stdout()).path("systemMessage").asText())
+                .contains("tests not verified: timeout 100s");
+        assertThat(state()).contains("Status: NOT VERIFIED", "Tests not verified: timeout 100s");
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+        assertThat(runnerCalls).as("not cached as PASS").hasValue(2);
+    }
+
+    @Test
+    void runnerMissingIsNotVerifiedExitZeroWithSystemMessage() throws Exception {
+        nextRun = TestRunResult.of(TestRunResult.Status.RUNNER_MISSING, "", "no mvnw.cmd; mvn.cmd: not found");
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+        assertThat(new ObjectMapper().readTree(stdout()).path("systemMessage").asText())
+                .contains("tests not verified: runner missing");
+        assertThat(state()).contains("Status: NOT VERIFIED", "runner missing");
+    }
+
+    @Test
+    void pauseFileShortCircuitsHookButNotCi() throws Exception {
+        write(TEST_FILE, ONE_TEST);
+        write(".warden/PAUSE", "");
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+        assertThat(new ObjectMapper().readTree(stdout()).path("systemMessage").asText()).isEqualTo("Warden paused (.warden/PAUSE)");
+        assertThat(repo.resolve(".warden/STATE.md")).doesNotExist();
+
+        git("add", "-A");
+        git("commit", "-q", "-m", "cheat");
+        assertThat(runNoStdin("verify", "--ci", "--base", "main~1", "--dir", repo.toString())).isEqualTo(1);
+    }
+
+    @Test
+    void ciRunsTestsByDefaultAndFailsClosed() throws Exception {
+        nextRun = failingRun();
+
+        int code = runNoStdin("verify", "--ci", "--base", "main", "--dir", repo.toString());
+
+        assertThat(code).isEqualTo(1);
+        assertThat(lastTimeout).isEqualTo(Duration.ofSeconds(600));
+        assertThat(stdout()).startsWith("## Warden: BLOCK").contains("| TEST | BLOCK |", "### Test evidence", "Tests: FAILED (mvnw.cmd)")
+                .doesNotContain("hunter2-FAKE");
+    }
+
+    @Test
+    void ciStaticOnlySkipsTests() {
+        nextRun = failingRun();
+
+        assertThat(runNoStdin("verify", "--ci", "--static-only", "--base", "main", "--dir", repo.toString())).isZero();
+        assertThat(runnerCalls).hasValue(0);
+        assertThat(stdout()).contains("Tests: skipped (--static-only)");
+    }
+
+    @Test
+    void ciTimeoutIsNotVerifiedExitOne() {
+        nextRun = TestRunResult.of(TestRunResult.Status.TIMED_OUT, "mvnw", "timeout");
+
+        assertThat(runNoStdin("verify", "--ci", "--base", "main", "--dir", repo.toString(), "--test-timeout", "30")).isEqualTo(1);
+        assertThat(lastTimeout).isEqualTo(Duration.ofSeconds(30));
+        assertThat(stdout()).startsWith("## Warden: NOT VERIFIED").contains("timeout 30s");
+    }
+
+    @Test
+    void staticOnlyIsRejectedInHookMode() {
+        assertThat(run(stopJson("s1"), "verify", "--hook", "--static-only")).isEqualTo(1);
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private String stopJson(String sessionId) {
@@ -206,7 +367,36 @@ class VerifyCommandTest {
                 new ByteArrayInputStream(stdin.getBytes(StandardCharsets.UTF_8)),
                 new PrintStream(out, true, StandardCharsets.UTF_8),
                 new PrintStream(err, true, StandardCharsets.UTF_8),
+                runner,
                 args);
+    }
+
+    /** Fake test runner: returns {@link #nextRun} and counts calls. Default: no pom.xml (as the temp repo). */
+    TestRunResult nextRun = TestRunResult.of(TestRunResult.Status.NO_MAVEN_PROJECT, "", "no pom.xml");
+    final AtomicInteger runnerCalls = new AtomicInteger();
+    Duration lastTimeout;
+    final TestRunner runner = (root, timeout) -> {
+        runnerCalls.incrementAndGet();
+        lastTimeout = timeout;
+        return nextRun;
+    };
+
+    private static TestRunResult failingRun() {
+        TestFailure f = new TestFailure("com.example.OrderServiceIT", "placesOrder", TestFailure.Kind.ERROR,
+                "java.lang.IllegalStateException", "Failed to load ApplicationContext",
+                """
+                java.lang.IllegalStateException: Failed to load ApplicationContext
+                \tat org.springframework.test.context.cache.DefaultCacheAwareContextLoaderDelegate.loadContext(X.java:180)
+                \tat org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+                Caused by: org.postgresql.util.PSQLException: password authentication failed (jdbc:postgresql://app:hunter2-FAKE@db/orders)
+                \tat com.example.orders.config.DatabaseConfig.dataSource(DatabaseConfig.java:31)
+                \tat java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+                """, "src/test/java/com/example/OrderServiceIT.java");
+        return new TestRunResult(TestRunResult.Status.FAILED, "mvnw.cmd", List.of(), List.of(f), "", Duration.ofSeconds(4), "");
+    }
+
+    private static TestRunResult passingRun() {
+        return new TestRunResult(TestRunResult.Status.PASSED, "mvnw.cmd", List.of(), List.of(), "", Duration.ofSeconds(2), "");
     }
 
     private String stdout() {

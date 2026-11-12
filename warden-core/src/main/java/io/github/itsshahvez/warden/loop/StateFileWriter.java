@@ -41,10 +41,28 @@ public final class StateFileWriter {
         write(render("ESCALATED", sessionId, fingerprint, d, verdict));
     }
 
+    /** PASS with a note on how tests were handled ("Tests: PASSED (mvnw)", "Tests: skipped ..."). */
+    public void writePass(String sessionId, Verdict verdict, String testsNote) {
+        write(render("PASS", sessionId, null, null, verdict, testsNote));
+    }
+
+    /** Static analysis passed but the tests could not be run to completion (timeout, no runner). */
+    public void writeNotVerified(String sessionId, String reason, Verdict verdict) {
+        write(render("NOT VERIFIED", sessionId, null, null, verdict, "Tests not verified: " + reason));
+    }
+
     static String render(String status, String sessionId, String fingerprint, AttemptTracker.Decision d, Verdict verdict) {
+        return render(status, sessionId, fingerprint, d, verdict, null);
+    }
+
+    static String render(String status, String sessionId, String fingerprint, AttemptTracker.Decision d, Verdict verdict,
+                         String testsNote) {
         StringBuilder sb = new StringBuilder("# Warden state\n\n");
         sb.append("- Status: ").append(status).append('\n');
         sb.append("- Session: ").append(sessionId).append('\n');
+        if (testsNote != null && !testsNote.isBlank()) {
+            sb.append("- ").append(testsNote).append('\n');
+        }
         if (d != null) {
             sb.append("- Attempt: ").append(d.sameCount()).append('/').append(d.maxSame())
                     .append(" (session total ").append(d.totalCount()).append('/').append(d.maxTotal()).append(")\n");
@@ -82,7 +100,7 @@ public final class StateFileWriter {
                         .append(FixPackRenderer.location(f)).append('\n');
             }
         }
-        sb.append("\nStatic findings first; test failures come after (test runs arrive in Phase 4).\n");
+        sb.append("\nStatic findings first, then compile errors, then test failures. Full evidence: warden expand <ref>.\n");
         return sb.toString();
     }
 

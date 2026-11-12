@@ -39,4 +39,16 @@ class FingerprintTest {
 
         assertThat(Fingerprint.of(List.of(a, w))).isEqualTo(Fingerprint.of(List.of(a))).hasSize(16);
     }
+
+    @Test
+    void testFailuresCountAsTestClassHashMethod() {
+        Finding t1 = f("TEST", Severity.BLOCK, "src/test/java/OrderServiceIT.java", 0, "OrderServiceIT#placesOrder", "ISE");
+        Finding t1OtherMessage = f("TEST", Severity.BLOCK, "src/test/java/OrderServiceIT.java", 0, "OrderServiceIT#placesOrder", "NPE");
+        Finding t2 = f("TEST", Severity.BLOCK, "src/test/java/OrderServiceIT.java", 0, "OrderServiceIT#cancelsOrder", "ISE");
+        Finding stat = f("T001", Severity.BLOCK, "A.java", 10, "ATest.one", "m");
+
+        assertThat(Fingerprint.of(List.of(t1))).isEqualTo(Fingerprint.of(List.of(t1OtherMessage)));
+        assertThat(Fingerprint.of(List.of(t1))).isNotEqualTo(Fingerprint.of(List.of(t2)));
+        assertThat(Fingerprint.of(List.of(t1, stat))).isNotEqualTo(Fingerprint.of(List.of(stat)));
+    }
 }

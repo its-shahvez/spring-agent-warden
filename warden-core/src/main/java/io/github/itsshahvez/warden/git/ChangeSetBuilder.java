@@ -22,8 +22,13 @@ public final class ChangeSetBuilder {
     }
 
     public static ChangeSet build(GitClient git, String baseSha) {
+        return build(git, baseSha, git.changedFiles(baseSha));
+    }
+
+    /** Same, from an already computed {@link GitClient#snapshot(String)} (avoids a second {@code add -A}). */
+    public static ChangeSet build(GitClient git, String baseSha, List<ChangedFile> changedFiles) {
         List<FilePair> pairs = new ArrayList<>();
-        for (ChangedFile f : git.changedFiles(baseSha)) {
+        for (ChangedFile f : changedFiles) {
             if (!isRelevant(f.path()) && (f.oldPath() == null || !isRelevant(f.oldPath()))) {
                 continue;
             }

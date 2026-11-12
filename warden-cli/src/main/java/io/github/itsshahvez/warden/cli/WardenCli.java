@@ -1,5 +1,7 @@
 package io.github.itsshahvez.warden.cli;
 
+import io.github.itsshahvez.warden.runner.MavenTestRunner;
+import io.github.itsshahvez.warden.runner.TestRunner;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.io.PrintWriter;
@@ -7,15 +9,15 @@ import picocli.CommandLine;
 import picocli.CommandLine.Command;
 
 /**
- * Entry point for {@code warden.jar}. Ships {@code baseline}, {@code guard} and {@code verify}; init |
- * waive | expand arrive in later phases.
+ * Entry point for {@code warden.jar}. Ships {@code baseline}, {@code guard}, {@code verify} and
+ * {@code expand}; init | waive arrive in later phases.
  */
 @Command(
         name = "warden",
         mixinStandardHelpOptions = true,
         version = "warden 0.1.0-SNAPSHOT",
         description = "Catches AI-agent test cheating and Spring Security downgrades.",
-        subcommands = {BaselineCommand.class, GuardCommand.class, VerifyCommand.class})
+        subcommands = {BaselineCommand.class, GuardCommand.class, VerifyCommand.class, ExpandCommand.class})
 public final class WardenCli implements Runnable {
 
     /**
@@ -30,11 +32,13 @@ public final class WardenCli implements Runnable {
     final InputStream in;
     final PrintStream out;
     final PrintStream err;
+    final TestRunner testRunner;
 
-    WardenCli(InputStream in, PrintStream out, PrintStream err) {
+    WardenCli(InputStream in, PrintStream out, PrintStream err, TestRunner testRunner) {
         this.in = in;
         this.out = out;
         this.err = err;
+        this.testRunner = testRunner;
     }
 
     public static void main(String[] args) {
@@ -46,7 +50,12 @@ public final class WardenCli implements Runnable {
     }
 
     static int execute(InputStream in, PrintStream out, PrintStream err, String... args) {
-        CommandLine cl = new CommandLine(new WardenCli(in, out, err));
+        return execute(in, out, err, new MavenTestRunner(), args);
+    }
+
+    /** Test seam: a fake {@link TestRunner} instead of real Maven. */
+    static int execute(InputStream in, PrintStream out, PrintStream err, TestRunner testRunner, String... args) {
+        CommandLine cl = new CommandLine(new WardenCli(in, out, err, testRunner));
         cl.setOut(new PrintWriter(out, true));
         cl.setErr(new PrintWriter(err, true));
         CommandLine.IParameterExceptionHandler defaultHandler = cl.getParameterExceptionHandler();

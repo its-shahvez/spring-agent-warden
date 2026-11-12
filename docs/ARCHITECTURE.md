@@ -47,11 +47,42 @@ Maven plugin, SARIF output aur PIT v0.2 mein aayenge. CI ke liye fat jar hi kaaf
 verify pipeline is order mein chalegi:
 
 1. Stdin JSON padho.
+1.5. `.warden/PAUSE` file exist kare toh turant exit 0 + stdout `{"systemMessage":"Warden paused (.warden/PAUSE)"}`
+   (git/analysis se pehle). User ka escape hatch: `touch .warden/PAUSE`, hatane pe Warden wapas on.
+   `verify --ci` PAUSE ignore karta hai (CI authority hai).
 2. AttemptTracker check karo, attempts session_id se keyed. Sirf `stop_hook_active` pe bharosa mat karo, kyunki ek open issue mein ye flag har fire pe false aa raha tha, jisse loop toot hi nahi raha tha. Apni counter file hi asli safety hai. Limit cross ho toh exit 0 karo aur user ko escalation message do.
 3. Base SHA se ChangeSet banao.
 4. Static analyzers chalao (milliseconds lagte hain). Koi BLOCK finding aaye toh fix-pack stderr pe likho, exit 2 karo, aur tests mat chalao, time bachega.
-5. Tests chalao (`./mvnw` ho toh wahi, warna `mvn`), `target/surefire-reports/TEST-*.xml` parse karo, compress karo, aur fail ho toh exit 2.
-6. Sab pass ho toh exit 0.
+5. Skip cache: ChangeSet wale same temp index ka `git write-tree` hash (`.warden/` excluded) agar is session ke
+   pichle PASS (`.warden/state/last-pass.json`) jaisa hai → tests skip, exit 0. Static analysis phir bhi chalti hai.
+6. Tests chalao (`MavenTestRunner`): Windows pe `mvnw.cmd`, warna `./mvnw`; wrapper na ho ya start na ho
+   (non-zero exit, koi Maven output nahi, koi report nahi) toh `mvn` fallback. Args `-q -B test`, timeout 100s
+   (hook ka 120s). Run se pehle saari `**/target/surefire-reports` delete; sirf run ke baad wali `TEST-*.xml`
+   (saare modules) padhi jaati hain. Compile error pe XML nahi banti, toh Maven output ke
+   `[ERROR] File.java:[l,c] msg` se COMPILE findings. Failures → TEST findings (`TEST|Class#method` fingerprint
+   mein), compress + scrub → fix-pack (600 cl100k tokens) stderr pe, exit 2.
+7. Timeout / runner missing → exit 0 + stdout systemMessage `"Warden: tests not verified: timeout 100s"`,
+   STATE.md mein `Status: NOT VERIFIED`. (CI mein exit 1.)
+8. Sab pass ho toh exit 0, tree hash last-pass mein save.
+
+`verify --ci`: tests by default (timeout 600s), `--static-only` se skip, `--test-timeout <s>` override.
+
+### Fix-pack format
+
+```
+Warden BLOCK (attempt 1/3, attempts left: 2)
+Raw: X tokens -> Fix-pack: Y tokens | stripped N frames | full: warden expand WARDEN-<hex>
+Runner: mvnw.cmd            (ya: mvn (fallback: mvnw.cmd failed to start: ...))
+...
+BLOCK findings → Compile errors → Test failures → Build failure → WARN findings
++K more omitted (token budget): warden expand WARDEN-a, WARDEN-b; everything: warden expand WARDEN-<run>
+```
+
+Har item ~45% budget tak capped (beech se kaata jaata hai: pehli line aur root cause rehte hain); budget cross ho
+toh neeche ke items kaate jaate hain aur unke refs diye jaate hain. Same failure (same root cause + top app frame)
+kai tests mein ho toh ek item ("same failure in N tests"). StackCompressor `org.springframework.*`, `jdk.internal.*`,
+`java.lang.reflect.*`, `sun.*`, `org.junit.*`, Surefire, Tomcat, aur JDK stream plumbing frames strip karta hai;
+Caused-by chain mein beech ke causes ek line, root cause apne app frames ke saath.
 
 ### Exit codes
 
@@ -99,3 +130,11 @@ Chhota rakho: attempt count, failure fingerprints, aur fix order. Fix order = st
 - `warden guard` sirf known Bash patterns dekhta hai (`rm`, `mv`, `cp`, `sed -i`, `tee`, `>`/`>>`, `git checkout|restore|reset|stash|mv|rm`, aur test-skip flags). Interpreters (`powershell`, `python -c`, `node -e`, `bash -c "$(...)"` waghera) ke through hone wale file writes guard nahi pakadta.
 - Guard ek pehli line of defence hai, final authority nahi. Stop-hook `warden verify --hook` aur khaaskar CI ka `warden verify --ci --base <ref>` (fail-closed) final authority hain.
 - No baseline → HEAD fallback: agar SessionStart (`warden baseline`) nahi chala, toh pehla `verify --hook` usi waqt ka HEAD baseline maan leta hai. Pehle verify se pehle hue mid-session commits local mein miss ho jaate hain. CI mode (`verify --ci --base <ref>`) inhe pakad leta hai.
+- `.warden/PAUSE` hook ko poori tarah band karta hai. Guard `.warden/**` writes block karta hai, isliye agent
+  khud PAUSE nahi bana sakta (known Bash patterns ke through); CI PAUSE ignore karta hai.
+- Pom-less repo (koi `pom.xml` root pe nahi) → tests "skipped (no pom.xml)", PASS. Gradle v0.1 mein nahi.
+- `SecretScrubber` regex-based hai: known shapes (Bearer, `password=`/`secret=`/`api_key=`, URL creds, AKIA, PEM)
+  pakadta hai, arbitrary high-entropy strings nahi.
+- Maven wrapper: repo ka `mvnw.cmd` wrapper 3.3.4 + ek patch hai (`.Target[0]` null-index bug, fresh
+  `MAVEN_USER_HOME` pe). Wrapper upgrade karte waqt woh patch dobara check karo; `MavenTestRunnerTest`
+  (Windows) space wale paths ke saath asli `mvnw.cmd` chala ke ise pakadta hai.

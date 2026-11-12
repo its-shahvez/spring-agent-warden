@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.2.xsd" version="3.0.2" name="com.example.orders.PriceCalculatorTest" time="0.061" tests="4" errors="1" skipped="1" failures="1">
+  <testcase name="appliesTenPercentDiscount" classname="com.example.orders.PriceCalculatorTest" time="0.018">
+    <failure message="expected: &lt;90.00&gt; but was: &lt;100.00&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;90.00&gt; but was: &lt;100.00&gt;
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at com.example.orders.PriceCalculatorTest.appliesTenPercentDiscount(PriceCalculatorTest.java:24)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+</failure>
+  </testcase>
+  <testcase name="roundsHalfUp" classname="com.example.orders.PriceCalculatorTest" time="0.002">
+    <error message="Cannot invoke &quot;java.math.BigDecimal.setScale(int, java.math.RoundingMode)&quot; because &quot;this.taxRate&quot; is null" type="java.lang.NullPointerException">java.lang.NullPointerException: Cannot invoke "java.math.BigDecimal.setScale(int, java.math.RoundingMode)" because "this.taxRate" is null
+	at com.example.orders.pricing.PriceCalculator.withTax(PriceCalculator.java:41)
+	at com.example.orders.pricing.PriceCalculator.total(PriceCalculator.java:29)
+	at com.example.orders.PriceCalculatorTest.roundsHalfUp(PriceCalculatorTest.java:37)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+</error>
+  </testcase>
+  <testcase name="zeroQuantityIsFree" classname="com.example.orders.PriceCalculatorTest" time="0.001"/>
+  <testcase name="bulkDiscount" classname="com.example.orders.PriceCalculatorTest" time="0">
+    <skipped message="pending pricing rules"/>
+  </testcase>
+</testsuite>
