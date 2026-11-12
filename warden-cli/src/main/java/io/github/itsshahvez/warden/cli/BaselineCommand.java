@@ -9,8 +9,9 @@ import picocli.CommandLine.Command;
 import picocli.CommandLine.ParentCommand;
 
 /**
- * SessionStart hook: reads the hook JSON from stdin and records the session's base SHA
- * (HEAD, or the empty tree when the repo has no commits). Never overwrites an existing entry.
+ * SessionStart hook: reads the hook JSON from stdin and records the session's baseline: HEAD (or the
+ * empty tree when the repo has no commits) plus a snapshot of the working tree, so the user's
+ * uncommitted pre-session edits are never attributed to the agent. Never overwrites an existing entry.
  * Writes nothing to stdout, because SessionStart stdout is injected into the agent's context.
  * Any error goes to stderr with exit 1 (fail-open; never 2).
  */
@@ -28,7 +29,8 @@ final class BaselineCommand implements Callable<Integer> {
                     ? input.cwd()
                     : System.getProperty("user.dir"));
             GitClient git = GitClient.open(dir);
-            new BaselineStore(git.root()).ensure(input.sessionId(), () -> git.headSha().orElseGet(git::emptyTreeSha));
+            new BaselineStore(git.root()).ensureBaseline(input.sessionId(), () -> new BaselineStore.Baseline(
+                    git.headSha().orElseGet(git::emptyTreeSha), git.workingTreeHash()));
             return 0;
         } catch (RuntimeException e) {
             parent.err.println("warden baseline: " + e.getMessage());

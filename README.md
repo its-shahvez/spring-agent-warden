@@ -44,8 +44,13 @@ If the test run times out (100 s in the hook; the hook itself has 120 s) or no M
 `Warden: tests not verified: timeout 100s` and records `Status: NOT VERIFIED` in `.warden/STATE.md`.
 In CI the same case is exit 1.
 
-## Test-skip cache
+## Test-result cache, no-progress, baseline
 
-After a PASS, Warden stores the working tree's `git write-tree` hash per session
-(`.warden/state/last-pass.json`). If the next Stop sees the identical tree, tests are skipped; static
-analysis still runs.
+- **Result cache**: every verified test result (PASS or FAIL) is stored per session under the working
+  tree's `git write-tree` hash (`.warden/state/test-results.json`; `.warden/` and every `target/`
+  excluded). A Stop on an identical tree reuses it instead of re-running Maven; static analysis still runs.
+- **No progress**: if the tree is identical to the one Warden last blocked, it escalates at once
+  (`agent made no changes since last block, needs human`) without spending an attempt or running tests.
+- **Baseline**: SessionStart snapshots the working tree, so your own uncommitted edits made before the
+  session are never blamed on the agent. If the tree is still identical to that snapshot, Warden never
+  blocks; failing tests are reported as `pre-existing failures, agent changed nothing`.

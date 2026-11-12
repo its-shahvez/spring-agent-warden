@@ -131,6 +131,38 @@ public final class GitClient {
     /** {@link #changedFiles(String)} plus the working tree's tree hash, from one {@code add -A}. */
     public Snapshot snapshot(String baseSha) {
         Objects.requireNonNull(baseSha, "baseSha");
+        return withWorkingTreeIndex(env -> new Snapshot(
+                parseNameStatus(run(env, "diff", "--cached", "-M", "--name-status", "-z", baseSha, "--")),
+                run(env, "write-tree").strip()));
+    }
+
+    /**
+     * Tree hash of the current working tree (tracked + untracked, .gitignore respected, {@code .warden/}
+     * and every {@code target/} excluded): the same value as {@link Snapshot#treeHash()}, without a diff.
+     * Side effect: writes the tree/blob objects (unreferenced; {@code git gc} may prune them later).
+     */
+    public String workingTreeHash() {
+        return withWorkingTreeIndex(env -> run(env, "write-tree").strip());
+    }
+
+    /** Tree hash of a commit or tree ({@code rev-parse <x>^{tree}}). */
+    public String treeOf(String treeish) {
+        Objects.requireNonNull(treeish, "treeish");
+        if (treeish.isBlank() || treeish.startsWith("-")) {
+            throw new GitException("invalid tree-ish: '" + treeish + "'");
+        }
+        return run("rev-parse", "--verify", "-q", treeish + "^{tree}").strip();
+    }
+
+    /** True when {@code sha} names an object present in the object store. */
+    public boolean objectExists(String sha) {
+        if (sha == null || sha.isBlank() || sha.startsWith("-")) {
+            return false;
+        }
+        return exec(List.of("cat-file", "-e", sha)).exit == 0;
+    }
+
+    private <T> T withWorkingTreeIndex(java.util.function.Function<Map<String, String>, T> body) {
         Path tmpDir;
         try {
             tmpDir = Files.createTempDirectory("warden-index");
@@ -146,9 +178,10 @@ public final class GitClient {
             Map<String, String> env = Map.of("GIT_INDEX_FILE", tmpIndex.toAbsolutePath().toString());
             // .warden/ is Warden's own state (STATE.md, counters, vault): never part of "the working tree",
             // even in repos that do not gitignore it, or every verify would change the tree hash.
-            run(env, "add", "-A", "--", ".", ":(exclude).warden");
-            List<ChangedFile> files = parseNameStatus(run(env, "diff", "--cached", "-M", "--name-status", "-z", baseSha, "--"));
-            return new Snapshot(files, run(env, "write-tree").strip());
+            // target/ (build output) likewise: a non-gitignored target/ would change on every test run
+            // and defeat both the result cache and no-progress detection.
+            run(env, "add", "-A", "--", ".", ":(exclude).warden", ":(exclude,glob)**/target/**");
+            return body.apply(env);
         } catch (IOException e) {
             throw new GitException("cannot copy index: " + e.getMessage(), e);
         } finally {

@@ -24,6 +24,33 @@ class BaselineStoreTest {
     }
 
     @Test
+    void treeBaselineRoundTripsAndDiffsAgainstTheTree() {
+        BaselineStore store = new BaselineStore(tmp);
+
+        store.ensureBaseline("s1", () -> new BaselineStore.Baseline("head-sha", "tree-hash"));
+
+        BaselineStore.Baseline b = store.baseline("s1").orElseThrow();
+        assertThat(b.baseSha()).isEqualTo("head-sha");
+        assertThat(b.baseTree()).isEqualTo("tree-hash");
+        assertThat(b.diffBase()).isEqualTo("tree-hash");
+        assertThat(store.get("s1")).contains("head-sha");
+        assertThat(store.ensureBaseline("s1", () -> {
+            throw new AssertionError("never overwritten");
+        })).isEqualTo(b);
+    }
+
+    @Test
+    void legacyShaOnlyEntryIsReadAsSha() throws Exception {
+        BaselineStore store = new BaselineStore(tmp);
+        Files.createDirectories(store.file().getParent());
+        Files.writeString(store.file(), "{\"sessions\":{\"old\":{\"baseSha\":\"abc\",\"createdAt\":\"2026-01-01T00:00:00Z\"}}}");
+
+        BaselineStore.Baseline b = store.baseline("old").orElseThrow();
+        assertThat(b.baseTree()).isNull();
+        assertThat(b.diffBase()).isEqualTo("abc");
+    }
+
+    @Test
     void sameSessionIsNeverOverwritten() throws Exception {
         BaselineStore store = new BaselineStore(tmp);
         store.ensure("s1", () -> "first");

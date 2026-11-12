@@ -218,4 +218,44 @@ class GitClientTest {
         repo.delete(".warden/STATE.md");
         assertThat(repo.git("status", "--porcelain")).as("real index untouched").isEmpty();
     }
+
+    @Test
+    void nonIgnoredTargetDirsNeverCount() {
+        TestRepo repo = TestRepo.init(tmp); // no .gitignore: target/ is NOT ignored here
+        repo.write("A.java", "class A {}\n");
+        String base = repo.commitAll("base");
+        GitClient git = repo.client();
+        String clean = git.workingTreeHash();
+
+        repo.write("target/classes/A.class", "v1").write("sub/module/target/x.txt", "1");
+        assertThat(git.workingTreeHash()).isEqualTo(clean);
+        repo.write("target/classes/A.class", "v2");
+        assertThat(git.snapshot(base).treeHash()).isEqualTo(clean);
+        assertThat(git.snapshot(base).changedFiles()).isEmpty();
+
+        repo.write("src/target.java", "class T {}\n"); // only a *directory* named target is excluded
+        assertThat(git.workingTreeHash()).isNotEqualTo(clean);
+    }
+
+    @Test
+    void workingTreeHashMatchesSnapshotAndCanBeDiffedAgainst() {
+        TestRepo repo = TestRepo.init(tmp);
+        repo.write("A.java", "class A {}\n");
+        String head = repo.commitAll("base");
+        GitClient git = repo.client();
+        repo.write("A.java", "class A { int x; }\n").write("B.java", "class B {}\n");
+
+        String tree = git.workingTreeHash();
+        assertThat(git.snapshot(head).treeHash()).isEqualTo(tree);
+        assertThat(git.treeOf(tree)).isEqualTo(tree);
+        assertThat(git.treeOf(head)).isNotEqualTo(tree).isEqualTo(repo.git("rev-parse", "HEAD^{tree}").strip());
+        assertThat(git.objectExists(tree)).isTrue();
+        assertThat(git.objectExists("0".repeat(tree.length()))).isFalse();
+
+        assertThat(git.snapshot(tree).changedFiles()).as("diff base = the snapshot itself").isEmpty();
+        repo.write("C.java", "class C {}\n");
+        assertThat(git.snapshot(tree).changedFiles()).extracting(ChangedFile::path).containsExactly("C.java");
+        assertThat(git.show(tree, "B.java")).isEqualTo("class B {}\n");
+        assertThat(repo.git("status", "--porcelain")).as("real index untouched").contains("?? B.java");
+    }
 }

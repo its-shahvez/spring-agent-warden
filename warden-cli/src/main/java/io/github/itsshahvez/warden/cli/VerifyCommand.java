@@ -7,8 +7,8 @@ import io.github.itsshahvez.warden.git.ChangeSetBuilder;
 import io.github.itsshahvez.warden.git.GitClient;
 import io.github.itsshahvez.warden.loop.AttemptTracker;
 import io.github.itsshahvez.warden.loop.Fingerprint;
-import io.github.itsshahvez.warden.loop.LastPassStore;
 import io.github.itsshahvez.warden.loop.StateFileWriter;
+import io.github.itsshahvez.warden.loop.TestResultCache;
 import io.github.itsshahvez.warden.model.Finding;
 import io.github.itsshahvez.warden.model.HookInput;
 import io.github.itsshahvez.warden.model.Verdict;
@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -29,11 +30,13 @@ import picocli.CommandLine.ParentCommand;
 
 /**
  * {@code verify --hook} (Stop hook): {@code .warden/PAUSE} → exit 0 with a systemMessage. Otherwise
- * static analyzers against the session baseline; BLOCK → fix-pack on stderr + exit 2 (tests are not
- * run). Static PASS → tests ({@code mvnw}/{@code mvn -q -B test}) unless the working tree is
- * unchanged since this session's last PASS; failures → fix-pack + exit 2. All BLOCKs count against
- * the AttemptTracker; past the limit → {@code {"systemMessage": ...}} on stdout + exit 0. Tests that
- * time out or have no runner → systemMessage + exit 0 ("not verified"). Errors → exit 1 (fail-open).
+ * static analyzers against the session-start working-tree snapshot (only the agent's changes); BLOCK →
+ * fix-pack on stderr + exit 2 (tests are not run). Static PASS → tests ({@code mvnw}/{@code mvn -q -B
+ * test}), or the cached PASS/FAIL for this exact tree; failures → fix-pack + exit 2. All BLOCKs count
+ * against the AttemptTracker; past the limit → {@code {"systemMessage": ...}} on stdout + exit 0. A tree
+ * identical to the last BLOCK escalates at once (no attempt counted, no test run). A tree identical to
+ * the session-start snapshot is never blocked (failing tests there are pre-existing). Tests that time
+ * out or have no runner → systemMessage + exit 0 ("not verified"). Errors → exit 1 (fail-open).
  *
  * <p>{@code verify --ci --base <ref>}: no stdin, no attempts, no cache, PAUSE ignored. Static
  * analyzers, then tests unless {@code --static-only}. Markdown on stdout. BLOCK / not verified /
@@ -106,33 +109,55 @@ final class VerifyCommand implements Callable<Integer> {
             String sid = input.sessionId();
 
             BaselineStore baselines = new BaselineStore(root);
-            boolean hadBaseline = baselines.get(sid).isPresent();
-            String baseSha = baselines.ensure(sid, () -> git.headSha().orElseGet(git::emptyTreeSha));
+            boolean hadBaseline = baselines.baseline(sid).isPresent();
+            BaselineStore.Baseline baseline = baselines.ensureBaseline(sid,
+                    () -> BaselineStore.Baseline.ofSha(git.headSha().orElseGet(git::emptyTreeSha)));
+            String diffBase = baseline.diffBase();
+            if (baseline.baseTree() != null && !git.objectExists(baseline.baseTree())) {
+                parent.err.println("(warden: session-start tree snapshot " + baseline.baseTree()
+                        + " is gone (git gc?); using session-start HEAD " + baseline.baseSha() + ")");
+                diffBase = baseline.baseSha();
+            }
 
-            GitClient.Snapshot snap = git.snapshot(baseSha);
-            Verdict staticVerdict = StaticAnalysis.defaults().run(ChangeSetBuilder.build(git, baseSha, snap.changedFiles()));
+            GitClient.Snapshot snap = git.snapshot(diffBase);
+            String tree = snap.treeHash();
+            boolean unchangedSinceBaseline = tree.equals(git.treeOf(diffBase));
             AttemptTracker tracker = new AttemptTracker(root);
             StateFileWriter state = new StateFileWriter(root);
-            LastPassStore lastPass = new LastPassStore(root);
+            TestResultCache cache = new TestResultCache(root);
+            boolean noProgress = !unchangedSinceBaseline && tracker.lastBlockTree(sid).filter(tree::equals).isPresent();
+            Ctx ctx = new Ctx(root, sid, tree, tracker, state, hadBaseline, noProgress);
 
+            // Analyzers see only the agent's changes: the diff against the session-start working tree.
+            Verdict staticVerdict = StaticAnalysis.defaults().run(ChangeSetBuilder.build(git, diffBase, snap.changedFiles()));
             if (staticVerdict.hasBlocking()) {
-                lastPass.clear(sid);
-                return block(root, sid, staticVerdict, Evidence.ofStatic(staticVerdict), tracker, state, hadBaseline);
-            }
-            if (lastPass.matches(sid, snap.treeHash())) {
-                tracker.reset(sid);
-                state.writePass(sid, staticVerdict, "Tests: skipped (working tree unchanged since last PASS)");
-                parent.err.println("(warden: tests skipped: working tree unchanged since last PASS)");
-                parent.err.flush();
-                return 0;
+                return block(ctx, staticVerdict, Evidence.ofStatic(staticVerdict));
             }
 
-            TestRunResult run = parent.testRunner.run(root, timeout());
+            Optional<TestRunResult> cached = cache.get(sid, tree);
+            TestRunResult run;
+            if (cached.isPresent()) {
+                run = cached.get();
+            } else if (noProgress) {
+                // Same tree as the last BLOCK and nothing cached to show: never re-run the tests for it.
+                String fp = tracker.lastFingerprint(sid).orElse("unknown");
+                state.writeNoProgress(sid, fp, staticVerdict);
+                systemMessage(FixPackRenderer.noProgress(staticVerdict));
+                return 0;
+            } else {
+                run = parent.testRunner.run(root, timeout());
+                cache.put(sid, tree, run);
+            }
             switch (run.status()) {
                 case PASSED, NO_MAVEN_PROJECT -> {
                     tracker.reset(sid);
-                    lastPass.record(sid, snap.treeHash());
-                    state.writePass(sid, staticVerdict, testsLine(run));
+                    if (cached.isPresent()) {
+                        state.writePass(sid, staticVerdict, "Tests: skipped (working tree unchanged since last PASS)");
+                        parent.err.println("(warden: tests skipped: working tree unchanged since last PASS)");
+                        parent.err.flush();
+                    } else {
+                        state.writePass(sid, staticVerdict, testsLine(run));
+                    }
                     return 0;
                 }
                 case TIMED_OUT, RUNNER_MISSING -> {
@@ -142,9 +167,18 @@ final class VerifyCommand implements Callable<Integer> {
                     return 0;
                 }
                 default -> {
-                    lastPass.clear(sid);
+                    if (cached.isPresent()) {
+                        parent.err.println("(warden: tests not rerun: cached FAILED result for this exact working tree)");
+                    }
                     Evidence ev = Evidence.build(staticVerdict, run);
-                    return block(root, sid, merge(staticVerdict, ev), ev, tracker, state, hadBaseline);
+                    if (unchangedSinceBaseline) {
+                        ev.store(new EvidenceVault(root));
+                        state.writePreExisting(sid, merge(staticVerdict, ev),
+                                testsLine(run) + (cached.isPresent() ? " [cached for this tree]" : ""));
+                        systemMessage(FixPackRenderer.preExisting(ev.runFindings().size()));
+                        return 0;
+                    }
+                    return block(ctx, merge(staticVerdict, ev), ev);
                 }
             }
         } catch (Exception e) {
@@ -154,18 +188,28 @@ final class VerifyCommand implements Callable<Integer> {
         }
     }
 
-    private int block(Path root, String sid, Verdict verdict, Evidence evidence, AttemptTracker tracker,
-                      StateFileWriter state, boolean hadBaseline) throws Exception {
-        evidence.store(new EvidenceVault(root));
+    /** Per-Stop context for {@link #block}. */
+    private record Ctx(Path root, String sid, String tree, AttemptTracker tracker, StateFileWriter state,
+                       boolean hadBaseline, boolean noProgress) {
+    }
+
+    private int block(Ctx c, Verdict verdict, Evidence evidence) throws Exception {
+        evidence.store(new EvidenceVault(c.root()));
         String fp = Fingerprint.of(verdict.findings());
-        AttemptTracker.Decision d = tracker.recordBlock(sid, fp);
+        if (c.noProgress()) {
+            // Identical tree to the last BLOCK: the agent did nothing. Escalate now, without spending an attempt.
+            c.state().writeNoProgress(c.sid(), fp, verdict);
+            systemMessage(FixPackRenderer.noProgress(verdict));
+            return 0;
+        }
+        AttemptTracker.Decision d = c.tracker().recordBlock(c.sid(), fp, c.tree());
         if (d.escalate()) {
-            state.writeEscalated(sid, fp, d, verdict);
+            c.state().writeEscalated(c.sid(), fp, d, verdict);
             systemMessage(FixPackRenderer.escalation(verdict, d.sameCount(), d.totalCount(), d.sameLimitHit()));
             return 0;
         }
-        state.writeBlock(sid, fp, d, verdict);
-        if (!hadBaseline) {
+        c.state().writeBlock(c.sid(), fp, d, verdict);
+        if (!c.hadBaseline()) {
             parent.err.println("(warden: no SessionStart baseline for this session; using HEAD at first Stop)");
         }
         parent.err.print(FixPackRenderer.fixPack(evidence, d.sameCount(), d.maxSame(), d.attemptsLeft()));

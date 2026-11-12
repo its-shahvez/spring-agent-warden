@@ -10,10 +10,12 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Optional;
 
 /**
  * Doom-loop breaker for the Stop hook, persisted in {@code <repo>/.warden/state/attempts.json}:
- * <pre>{"sessions": {"&lt;session_id&gt;": {"total": n, "fingerprints": {"&lt;fp&gt;": n}, "updatedAt": "..."}}}</pre>
+ * <pre>{"sessions": {"&lt;session_id&gt;": {"total": n, "fingerprints": {"&lt;fp&gt;": n}, "lastFingerprint": "...",
+ *   "lastBlockTree": "&lt;write-tree hash&gt;", "updatedAt": "..."}}}</pre>
  * Up to {@code maxSame} blocks per fingerprint and {@code maxTotal} blocks per session are allowed;
  * the next one escalates to the user instead (exit 0), and keeps escalating until a PASS resets the
  * session. This file, not {@code stop_hook_active}, is the safety net.
@@ -67,6 +69,14 @@ public final class AttemptTracker {
 
     /** Records a BLOCK for {@code fingerprint}, or returns an escalation if a limit is already reached. */
     public Decision recordBlock(String sessionId, String fingerprint) {
+        return recordBlock(sessionId, fingerprint, null);
+    }
+
+    /**
+     * Same, and remembers {@code treeHash} (the blocked working tree, may be {@code null}) for
+     * no-progress detection: see {@link #lastBlockTree(String)}.
+     */
+    public Decision recordBlock(String sessionId, String fingerprint, String treeHash) {
         requireSession(sessionId);
         ObjectNode root = load();
         ObjectNode sessions = (ObjectNode) root.get("sessions");
@@ -81,12 +91,38 @@ public final class AttemptTracker {
         total++;
         fps.put(fingerprint, same);
         session.put("total", total);
+        session.put("lastFingerprint", fingerprint);
+        if (treeHash != null) {
+            session.put("lastBlockTree", treeHash);
+        } else {
+            session.remove("lastBlockTree");
+        }
         session.put("updatedAt", Instant.now().toString());
         save(root);
         return new Decision(false, same, total, maxSame, maxTotal);
     }
 
-    /** Clears the session's counters (called on PASS). No-op when there is nothing to clear. */
+    /** Working tree of the session's last recorded BLOCK (cleared by {@link #reset}), if known. */
+    public Optional<String> lastBlockTree(String sessionId) {
+        requireSession(sessionId);
+        String t = load().path("sessions").path(sessionId).path("lastBlockTree").asText("");
+        return t.isEmpty() ? Optional.empty() : Optional.of(t);
+    }
+
+    /** Fingerprint of the session's last recorded BLOCK, if any. */
+    public Optional<String> lastFingerprint(String sessionId) {
+        requireSession(sessionId);
+        String fp = load().path("sessions").path(sessionId).path("lastFingerprint").asText("");
+        return fp.isEmpty() ? Optional.empty() : Optional.of(fp);
+    }
+
+    /** Blocks recorded so far in this session. */
+    public int total(String sessionId) {
+        requireSession(sessionId);
+        return load().path("sessions").path(sessionId).path("total").asInt(0);
+    }
+
+    /** Clears the session's counters and last-block tree (called on PASS). No-op when there is nothing to clear. */
     public void reset(String sessionId) {
         requireSession(sessionId);
         if (!Files.exists(file)) {

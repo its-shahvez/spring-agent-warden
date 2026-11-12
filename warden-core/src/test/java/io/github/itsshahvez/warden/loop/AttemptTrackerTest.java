@@ -19,6 +19,23 @@ class AttemptTrackerTest {
     Path repo;
 
     @Test
+    void remembersLastBlockTreeUntilReset() {
+        AttemptTracker t = new AttemptTracker(repo);
+        assertThat(t.lastBlockTree("s1")).isEmpty();
+
+        t.recordBlock("s1", "fp-a", "tree-1");
+        t.recordBlock("s1", "fp-b", "tree-2");
+
+        assertThat(t.lastBlockTree("s1")).contains("tree-2");
+        assertThat(t.lastFingerprint("s1")).contains("fp-b");
+        assertThat(t.total("s1")).isEqualTo(2);
+        assertThat(t.lastBlockTree("s2")).isEmpty();
+        t.reset("s1");
+        assertThat(t.lastBlockTree("s1")).isEmpty();
+        assertThat(t.total("s1")).isZero();
+    }
+
+    @Test
     void doomLoopSameFingerprintBlocksThreeTimesThenEscalates() {
         AttemptTracker t = new AttemptTracker(repo);
 

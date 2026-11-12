@@ -10,6 +10,7 @@ aur phase khatam hone pe commit karke `/clear` karo.
 | 2 | TestTamperAnalyzer |
 | 3 | CLI + hooks + AttemptTracker |
 | 4 | Surefire parsing + compress (agent-token-optimizer se reuse) |
+| 4.1 | Result cache (PASS+FAIL per tree), no-progress escalation, working-tree baseline |
 | 5 | Spring/pom analyzers |
 | 6 | Benchmark |
 | last | `warden init` se SKILL.md generation |
@@ -29,6 +30,8 @@ aur phase khatam hone pe commit karke `/clear` karo.
 - Phase 3 ke baad Warden ko isi repo pe on karo (dogfooding).
 - v0.2: Maven plugin, SARIF output, PIT.
 - v0.2: `src/test/resources` expected-data tampering rule.
+- v0.2: background baseline test run at SessionStart. Abhi: pre-session failing test + agent edits elsewhere →
+  still blocked. Workaround: `.warden/PAUSE`.
 - Hooks `"$CLAUDE_PROJECT_DIR/.warden/bin/warden.jar"` chalate hain, `target/` wala jar nahi. Har phase ke
   baad user khud `warden-cli/target/warden.jar` ko `.warden/bin/warden.jar` mein copy karta hai.
   Claude kabhi `.warden/bin/` mein kuch nahi likhta (guard bhi block karta hai, `.warden/**`).

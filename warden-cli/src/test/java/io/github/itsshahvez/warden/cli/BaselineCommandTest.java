@@ -94,6 +94,24 @@ class BaselineCommandTest {
         assertThat(err.toString(StandardCharsets.UTF_8)).contains("--bogus");
     }
 
+    @Test
+    void storesWorkingTreeSnapshotNotJustHead() throws Exception {
+        String head = commit("A.java", "class A {}\n");
+        String headTree = git("rev-parse", "HEAD^{tree}").strip();
+        Files.writeString(repo.resolve("A.java"), "class A { int userEdit; }\n"); // uncommitted, pre-session
+        Files.createDirectories(repo.resolve(".warden"));
+        Files.writeString(repo.resolve(".warden/STATE.md"), "never part of the snapshot");
+
+        assertThat(run(hookJson("s1", repo), "baseline")).isZero();
+
+        String tree = new ObjectMapper().readTree(repo.resolve(".warden/state/baseline.json").toFile())
+                .path("sessions").path("s1").path("baseTree").asText();
+        assertThat(storedSha("s1")).isEqualTo(head);
+        assertThat(tree).isNotEmpty().isNotEqualTo(headTree);
+        assertThat(git("cat-file", "-p", tree + ":A.java")).contains("userEdit");
+        assertThat(git("ls-tree", "--name-only", tree)).doesNotContain(".warden");
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private int run(String stdin, String... args) {

@@ -51,6 +51,19 @@ public final class StateFileWriter {
         write(render("NOT VERIFIED", sessionId, null, null, verdict, "Tests not verified: " + reason));
     }
 
+    /** Escalated because the working tree is identical to the last blocked one (no attempt counted). */
+    public void writeNoProgress(String sessionId, String fingerprint, Verdict verdict) {
+        write(render(STATUS_NO_PROGRESS, sessionId, fingerprint, null, verdict,
+                "Agent made no changes since the last BLOCK; needs human"));
+    }
+
+    /** Tests fail, but the tree equals the session-start snapshot: not the agent's doing, not blocked. */
+    public void writePreExisting(String sessionId, Verdict verdict, String testsNote) {
+        write(render("PRE-EXISTING FAILURES", sessionId, null, null, verdict, testsNote));
+    }
+
+    static final String STATUS_NO_PROGRESS = "ESCALATED (no progress)";
+
     static String render(String status, String sessionId, String fingerprint, AttemptTracker.Decision d, Verdict verdict) {
         return render(status, sessionId, fingerprint, d, verdict, null);
     }
@@ -71,14 +84,24 @@ public final class StateFileWriter {
         if (fingerprint != null) {
             sb.append("- Fingerprint: `").append(fingerprint).append("`\n");
         }
-        if (status.equals("ESCALATED")) {
+        if (status.startsWith("ESCALATED")) {
             sb.append("\nWarden stopped blocking. A human must review the findings below.\n");
         }
 
-        List<Finding> blocking = FixPackRenderer.blocking(verdict);
+        boolean preExisting = status.equals("PRE-EXISTING FAILURES");
+        if (preExisting) {
+            sb.append("\nThe working tree equals the session-start snapshot, so these failures are not the agent's. Not blocked.\n");
+        }
+        List<Finding> blocking = preExisting ? List.of() : FixPackRenderer.blocking(verdict);
         List<Finding> warns = FixPackRenderer.warnings(verdict);
-        sb.append("\n## Current findings\n\n");
-        if (blocking.isEmpty() && warns.isEmpty()) {
+        sb.append(preExisting ? "\n## Pre-existing failures\n\n" : "\n## Current findings\n\n");
+        if (preExisting) {
+            for (Finding f : FixPackRenderer.blocking(verdict)) {
+                sb.append("- ").append(f.ruleId()).append(" `").append(FixPackRenderer.location(f))
+                        .append("` `").append(f.symbol()).append("`: ").append(f.message()).append('\n');
+            }
+        }
+        if (blocking.isEmpty() && warns.isEmpty() && !preExisting) {
             sb.append("None.\n");
         }
         for (Finding f : blocking) {

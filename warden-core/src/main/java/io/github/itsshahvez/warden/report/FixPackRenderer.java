@@ -198,8 +198,31 @@ public final class FixPackRenderer {
         } else {
             sb.append("the agent was blocked ").append(totalCount).append(" times in this session.");
         }
-        sb.append(" Stopped blocking; human review needed. Open BLOCK findings: ");
+        sb.append(" Stopped blocking; human review needed.");
+        appendFindings(sb, verdict);
+        return sb.toString();
+    }
+
+    /** Escalation when the working tree is identical to the one Warden last blocked. */
+    public static String noProgress(Verdict verdict) {
+        StringBuilder sb = new StringBuilder("Warden: agent made no changes since last block, needs human.");
+        appendFindings(sb, verdict);
+        return sb.toString();
+    }
+
+    /** Tests fail, but the working tree is exactly the session-start snapshot: nothing to blame the agent for. */
+    public static String preExisting(int failing) {
+        return "Warden: pre-existing failures, agent changed nothing (" + failing + " failing"
+                + (failing == 1 ? " item" : " items") + " in the session-start tree). Not blocking. See .warden/STATE.md.";
+    }
+
+    private static void appendFindings(StringBuilder sb, Verdict verdict) {
         List<Finding> blocking = blocking(verdict);
+        if (blocking.isEmpty()) {
+            sb.append(" See .warden/STATE.md.");
+            return;
+        }
+        sb.append(" Open BLOCK findings: ");
         for (int i = 0; i < Math.min(blocking.size(), ESCALATION_LIST_LIMIT); i++) {
             Finding f = blocking.get(i);
             if (i > 0) {
@@ -211,7 +234,6 @@ public final class FixPackRenderer {
             sb.append("; +").append(blocking.size() - ESCALATION_LIST_LIMIT).append(" more");
         }
         sb.append(". See .warden/STATE.md.");
-        return sb.toString();
     }
 
     /** Markdown report for {@code verify --ci} (static only). */

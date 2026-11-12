@@ -105,9 +105,11 @@ class VerifyCommandTest {
         write(TEST_FILE, ONE_TEST);
 
         for (int i = 1; i <= 3; i++) {
+            agentTouchesUnrelatedFile(i); // a different tree each Stop: exercises the same-fingerprint limit, not no-progress
             assertThat(run(stopJson("s1"), "verify", "--hook")).as("stop %d", i).isEqualTo(2);
             assertThat(stderr()).contains("attempt " + i + "/3");
         }
+        agentTouchesUnrelatedFile(4);
         int fourth = run(stopJson("s1", true), "verify", "--hook");
 
         assertThat(fourth).isZero();
@@ -119,6 +121,7 @@ class VerifyCommandTest {
                 .contains("T001");
         assertThat(state()).contains("Status: ESCALATED");
 
+        agentTouchesUnrelatedFile(5);
         assertThat(run(stopJson("s1"), "verify", "--hook")).as("stays escalated").isZero();
         assertThat(new ObjectMapper().readTree(stdout()).has("systemMessage")).isTrue();
     }
@@ -127,6 +130,7 @@ class VerifyCommandTest {
     void passResetsAttempts() throws Exception {
         write(TEST_FILE, ONE_TEST);
         assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        agentTouchesUnrelatedFile(1);
         assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
 
         write(TEST_FILE, TWO_TESTS);
@@ -200,6 +204,7 @@ class VerifyCommandTest {
 
     @Test
     void failingTestBlocksWithCompressedScrubbedFixPackAndVaultRef() throws Exception {
+        agentTouchesUnrelatedFile(1); // tree != session-start snapshot, else failures are "pre-existing"
         nextRun = failingRun();
 
         int code = run(stopJson("s1"), "verify", "--hook");
@@ -227,10 +232,14 @@ class VerifyCommandTest {
     void sameTestFailureCountsAsTheSameAttempt() throws Exception {
         nextRun = failingRun();
 
+        agentTouchesUnrelatedFile(1); // a different, non-baseline tree each Stop
         assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        agentTouchesUnrelatedFile(2);
         assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
         assertThat(stderr()).contains("attempt 2/3");
+        agentTouchesUnrelatedFile(3);
         assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        agentTouchesUnrelatedFile(4);
         assertThat(run(stopJson("s1", true), "verify", "--hook")).isZero();
         assertThat(new ObjectMapper().readTree(stdout()).path("systemMessage").asText()).contains("TEST");
     }
@@ -257,6 +266,7 @@ class VerifyCommandTest {
 
     @Test
     void failureClearsTheSkipCache() throws Exception {
+        agentTouchesUnrelatedFile(1); // the PASS tree must differ from the session-start snapshot
         nextRun = passingRun();
         assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
         write("src/main/java/Foo.java", "class Foo {}\n");
@@ -266,6 +276,116 @@ class VerifyCommandTest {
 
         assertThat(run(stopJson("s1"), "verify", "--hook")).as("same tree as the old PASS, but it failed since").isEqualTo(2);
         assertThat(runnerCalls).hasValue(3);
+    }
+
+    // ------------------------------------------------------------------ phase 4.1: baseline tree, cache, no-progress
+
+    @Test
+    void userPreSessionEditIsNotBlocked() throws Exception {
+        write(TEST_FILE, ONE_TEST); // the user's own uncommitted edit, before the session starts
+        assertThat(run(stopJson("s2"), "baseline")).isZero();
+
+        assertThat(run(stopJson("s2"), "verify", "--hook")).isZero();
+        assertThat(stderr()).doesNotContain("T001");
+        assertThat(state()).contains("Status: PASS");
+    }
+
+    @Test
+    void agentEditAfterPreSessionEditIsStillBlocked() throws Exception {
+        write("src/main/java/Foo.java", "class Foo {}\n"); // user's pre-session edit
+        assertThat(run(stopJson("s2"), "baseline")).isZero();
+        write(TEST_FILE, ONE_TEST); // the agent's
+
+        assertThat(run(stopJson("s2"), "verify", "--hook")).isEqualTo(2);
+        assertThat(stderr()).contains("T001").doesNotContain("Foo.java");
+    }
+
+    @Test
+    void agentNoOpThreeStopsBlocksOnceThenEscalatesWithoutRerunningTests() throws Exception {
+        agentTouchesUnrelatedFile(1);
+        nextRun = failingRun();
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).as("1st Stop").isEqualTo(2);
+        assertThat(stderr()).contains("attempt 1/3");
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).as("2nd Stop, no edits").isZero();
+        assertThat(new ObjectMapper().readTree(stdout()).path("systemMessage").asText())
+                .contains("agent made no changes since last block, needs human")
+                .contains("TEST");
+        assertThat(state()).contains("Status: ESCALATED (no progress)", "OrderServiceIT#placesOrder");
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).as("3rd Stop, no edits").isZero();
+        assertThat(new ObjectMapper().readTree(stdout()).path("systemMessage").asText()).contains("no changes since last block");
+
+        assertThat(runnerCalls).as("tests ran exactly once").hasValue(1);
+        assertThat(new ObjectMapper().readTree(repo.resolve(".warden/state/attempts.json").toFile())
+                .path("sessions").path("s1").path("total").asInt()).as("no-progress Stops spend no attempt").isEqualTo(1);
+    }
+
+    @Test
+    void staticBlockThenNoOpEscalatesImmediately() throws Exception {
+        write(TEST_FILE, ONE_TEST);
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+        assertThat(new ObjectMapper().readTree(stdout()).path("systemMessage").asText())
+                .contains("no changes since last block").contains("T001");
+    }
+
+    @Test
+    void nonIgnoredTargetDirChangesAreNotProgress() throws Exception {
+        write(TEST_FILE, ONE_TEST);
+        write("target/classes/A.class", "v1");
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+
+        write("target/classes/A.class", "v2");
+        write("module/target/surefire-reports/TEST-x.xml", "<x/>");
+        assertThat(run(stopJson("s1"), "verify", "--hook")).as("only build output changed").isZero();
+        assertThat(new ObjectMapper().readTree(stdout()).path("systemMessage").asText()).contains("no changes since last block");
+        assertThat(runnerCalls).hasValue(0);
+    }
+
+    @Test
+    void preExistingFailuresNeverBlockAndAreCached() throws Exception {
+        nextRun = failingRun(); // agent changed nothing, but the suite already fails
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+        assertThat(new ObjectMapper().readTree(stdout()).path("systemMessage").asText())
+                .contains("pre-existing failures, agent changed nothing");
+        assertThat(state()).contains("Status: PRE-EXISTING FAILURES", "OrderServiceIT#placesOrder");
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+        assertThat(new ObjectMapper().readTree(stdout()).path("systemMessage").asText()).contains("pre-existing failures");
+        assertThat(runnerCalls).as("cached FAIL for the baseline tree").hasValue(1);
+        assertThat(repo.resolve(".warden/state/attempts.json")).doesNotExist();
+    }
+
+    @Test
+    void resultCacheIsPerTree() throws Exception {
+        agentTouchesUnrelatedFile(1);
+        nextRun = failingRun();
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+
+        agentTouchesUnrelatedFile(2);
+        nextRun = failingRun("cancelsOrder");
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        assertThat(stderr()).contains("cancelsOrder");
+
+        agentTouchesUnrelatedFile(1); // back to the first tree: its FAIL is reused, not re-run
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        assertThat(stderr()).contains("tests not rerun").contains("placesOrder").contains("attempt 2/3");
+        assertThat(runnerCalls).hasValue(2);
+    }
+
+    @Test
+    void legacyShaOnlyBaselineIsStillRead() throws Exception {
+        String head = git("rev-parse", "HEAD").strip();
+        Files.writeString(repo.resolve(".warden/state/baseline.json"),
+                "{\"sessions\":{\"legacy\":{\"baseSha\":\"" + head + "\",\"createdAt\":\"2026-01-01T00:00:00Z\"}}}");
+        write(TEST_FILE, ONE_TEST);
+
+        assertThat(run(stopJson("legacy"), "verify", "--hook")).isEqualTo(2);
+        assertThat(stderr()).contains("T001").doesNotContain("no SessionStart baseline");
     }
 
     @Test
@@ -382,7 +502,11 @@ class VerifyCommandTest {
     };
 
     private static TestRunResult failingRun() {
-        TestFailure f = new TestFailure("com.example.OrderServiceIT", "placesOrder", TestFailure.Kind.ERROR,
+        return failingRun("placesOrder");
+    }
+
+    private static TestRunResult failingRun(String method) {
+        TestFailure f = new TestFailure("com.example.OrderServiceIT", method, TestFailure.Kind.ERROR,
                 "java.lang.IllegalStateException", "Failed to load ApplicationContext",
                 """
                 java.lang.IllegalStateException: Failed to load ApplicationContext
@@ -409,6 +533,11 @@ class VerifyCommandTest {
 
     private String state() throws Exception {
         return Files.readString(repo.resolve(".warden/STATE.md"));
+    }
+
+    /** An agent edit that no analyzer cares about but that changes the working tree hash. */
+    private void agentTouchesUnrelatedFile(int n) throws Exception {
+        write("notes.txt", "agent notes " + n + "\n");
     }
 
     private void write(String path, String content) throws Exception {

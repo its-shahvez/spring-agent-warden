@@ -14,7 +14,7 @@ spring-agent-warden/
 ├── CLAUDE.md                    # Claude Code ke rules (neeche)
 ├── warden-core/src/main/java/.../warden/
 │   ├── model/      Finding, Severity, Verdict, ChangeSet, FilePair (records)
-│   ├── git/        GitClient, BaselineStore      # session start ka base SHA
+│   ├── git/        GitClient, BaselineStore      # session start ka base SHA + working-tree snapshot
 │   ├── policy/     WardenPolicy, WaiverStore     # warden.yaml, .warden/waivers.yaml
 │   ├── guard/      ProtectedPathGuard, BashCommandGuard   # PreToolUse checks (see Additions)
 │   ├── analyzer/   Analyzer (interface)
@@ -25,7 +25,7 @@ spring-agent-warden/
 │   ├── compress/   StackCompressor, FailureFingerprint   # agent-token-optimizer se
 │   ├── scrub/      SecretScrubber                         # see Additions
 │   ├── vault/      EvidenceVault                          # .warden/vault/, see Additions
-│   ├── loop/       AttemptTracker, StateFileWriter        # .warden/STATE.md
+│   ├── loop/       AttemptTracker, TestResultCache, StateFileWriter   # .warden/state/, .warden/STATE.md
 │   └── report/     FixPackRenderer (markdown + token budget, truncation header), JsonReporter
 ├── warden-core/src/test/resources/fixtures/   # before/after Java pairs: cheat + legit
 ├── warden-cli/     WardenCli: init | baseline | guard | verify | waive | expand
@@ -38,7 +38,7 @@ Maven plugin, SARIF output aur PIT v0.2 mein aayenge. CI ke liye fat jar hi kaaf
 
 | Hook | Command | Kaam |
 |---|---|---|
-| SessionStart | `warden baseline` | Base SHA aur session_id save karo. Pehle se save hai toh overwrite mat karo. |
+| SessionStart | `warden baseline` | session_id ke saath `baseSha` (HEAD, ya zero-commit repo mein empty tree) aur `baseTree` (working-tree snapshot: temp-index `add -A` + `write-tree`, `.warden/` aur har `target/` excluded) save karo. Pehle se save hai toh overwrite mat karo. Purani SHA-only entries (sirf `baseSha`) waise hi padhi jaati hain. |
 | PreToolUse (Edit\|Write\|MultiEdit\|Bash) | `warden guard` | `.claude/**`, `.warden/**`, `warden.yaml` ki edits block karo. Bash mein `-DskipTests`, `-Dmaven.test.skip`, `--no-verify`, aur protected files pe `git checkout/reset/stash` block karo. |
 | Stop | `warden verify --hook` | Neeche wali pipeline. |
 
@@ -51,19 +51,30 @@ verify pipeline is order mein chalegi:
    (git/analysis se pehle). User ka escape hatch: `touch .warden/PAUSE`, hatane pe Warden wapas on.
    `verify --ci` PAUSE ignore karta hai (CI authority hai).
 2. AttemptTracker check karo, attempts session_id se keyed. Sirf `stop_hook_active` pe bharosa mat karo, kyunki ek open issue mein ye flag har fire pe false aa raha tha, jisse loop toot hi nahi raha tha. Apni counter file hi asli safety hai. Limit cross ho toh exit 0 karo aur user ko escalation message do.
-3. Base SHA se ChangeSet banao.
+3. Diff base = baseline ka `baseTree` (SessionStart working tree), warna `baseSha` (purani entry / HEAD
+   fallback). `baseTree` object gc ho chuka ho toh `baseSha` + stderr note. Is base se ChangeSet aur current
+   tree hash (`git write-tree`, `.warden/` aur `**/target/**` excluded, gitignore ho ya na ho) ek hi temp index se.
+   Static rules isliye sirf agent ke changes dekhte hain, user ke pre-session uncommitted edits nahi.
+3.5. No-progress: current tree == is session ke last BLOCK ka tree (`attempts.json` → `lastBlockTree`) → attempt
+   count nahi badhta, tests nahi chalte, turant exit 0 + systemMessage
+   `"Warden: agent made no changes since last block, needs human. ..."`, STATE.md `ESCALATED (no progress)`.
 4. Static analyzers chalao (milliseconds lagte hain). Koi BLOCK finding aaye toh fix-pack stderr pe likho, exit 2 karo, aur tests mat chalao, time bachega.
-5. Skip cache: ChangeSet wale same temp index ka `git write-tree` hash (`.warden/` excluded) agar is session ke
-   pichle PASS (`.warden/state/last-pass.json`) jaisa hai → tests skip, exit 0. Static analysis phir bhi chalti hai.
+5. Result cache (`.warden/state/test-results.json`, per session, tree hash → result, max 16 trees): same tree ka
+   PASS **ya FAIL** pehle se hai → tests dobara nahi, cached result use hota hai (failures scrub karke store).
+   Sirf verified results cache hote hain (PASSED/FAILED/no pom), timeout/runner-missing kabhi nahi. Naya FAIL
+   session ke cached PASS hata deta hai.
 6. Tests chalao (`MavenTestRunner`): Windows pe `mvnw.cmd`, warna `./mvnw`; wrapper na ho ya start na ho
    (non-zero exit, koi Maven output nahi, koi report nahi) toh `mvn` fallback. Args `-q -B test`, timeout 100s
    (hook ka 120s). Run se pehle saari `**/target/surefire-reports` delete; sirf run ke baad wali `TEST-*.xml`
    (saare modules) padhi jaati hain. Compile error pe XML nahi banti, toh Maven output ke
    `[ERROR] File.java:[l,c] msg` se COMPILE findings. Failures → TEST findings (`TEST|Class#method` fingerprint
-   mein), compress + scrub → fix-pack (600 cl100k tokens) stderr pe, exit 2.
+   mein), compress + scrub → fix-pack (600 cl100k tokens) stderr pe, exit 2. BLOCK pe tree hash `lastBlockTree` mein.
+6.5. Current tree == baseline tree (agent ne kuch nahi badla) → kabhi BLOCK nahi: tests fail hon toh exit 0 +
+   systemMessage `"Warden: pre-existing failures, agent changed nothing ..."`, STATE.md `PRE-EXISTING FAILURES`,
+   attempts untouched.
 7. Timeout / runner missing → exit 0 + stdout systemMessage `"Warden: tests not verified: timeout 100s"`,
    STATE.md mein `Status: NOT VERIFIED`. (CI mein exit 1.)
-8. Sab pass ho toh exit 0, tree hash last-pass mein save.
+8. Sab pass ho toh exit 0, attempts (aur `lastBlockTree`) reset, result cache mein PASS.
 
 `verify --ci`: tests by default (timeout 600s), `--static-only` se skip, `--test-timeout <s>` override.
 
@@ -129,7 +140,16 @@ Chhota rakho: attempt count, failure fingerprints, aur fix order. Fix order = st
 
 - `warden guard` sirf known Bash patterns dekhta hai (`rm`, `mv`, `cp`, `sed -i`, `tee`, `>`/`>>`, `git checkout|restore|reset|stash|mv|rm`, aur test-skip flags). Interpreters (`powershell`, `python -c`, `node -e`, `bash -c "$(...)"` waghera) ke through hone wale file writes guard nahi pakadta.
 - Guard ek pehli line of defence hai, final authority nahi. Stop-hook `warden verify --hook` aur khaaskar CI ka `warden verify --ci --base <ref>` (fail-closed) final authority hain.
-- No baseline → HEAD fallback: agar SessionStart (`warden baseline`) nahi chala, toh pehla `verify --hook` usi waqt ka HEAD baseline maan leta hai. Pehle verify se pehle hue mid-session commits local mein miss ho jaate hain. CI mode (`verify --ci --base <ref>`) inhe pakad leta hai.
+- No baseline → HEAD fallback: agar SessionStart (`warden baseline`) nahi chala, toh pehla `verify --hook` usi waqt ka HEAD baseline maan leta hai (working-tree snapshot nahi, warna agent ke edits baseline mein aa jaate). Pehle verify se pehle hue mid-session commits local mein miss ho jaate hain, aur user ke pre-session uncommitted edits agent ke maane jaate hain. CI mode (`verify --ci --base <ref>`) commits pakad leta hai.
+- Baseline tree aur result-cache trees `write-tree`/`add -A` se bane **unreferenced** objects hain. `git gc`
+  inhe `gc.pruneExpire` (default ~2 hafte) ke baad prune kar sakta hai. Usse lambi session mein baseline tree
+  gayab ho sakta hai → Warden session-start HEAD pe fall back karta hai (stderr note), aur tab pre-session
+  uncommitted edits agent ke maane jaate hain. Cached result sirf ek tree hash key hai, isliye uska gc se koi nuksaan nahi.
+- Pre-session failing test + agent edits elsewhere → still blocked (tree baseline se alag hai, aur Warden ko
+  pata nahi ki failure pehle se thi). v0.2: background baseline test run at SessionStart. Workaround: `.warden/PAUSE`.
+- Result cache tree hash pe bharosa karta hai: tree ke bahar ke changes (gitignored files, `target/`, `~/.m2`,
+  env) nahi dikhte, aur flaky test us tree ke liye apna pehla result rakhta hai. Fresh run chahiye toh
+  `.warden/state/test-results.json` delete karo (user; guard agent ko `.warden/**` se rokta hai).
 - `.warden/PAUSE` hook ko poori tarah band karta hai. Guard `.warden/**` writes block karta hai, isliye agent
   khud PAUSE nahi bana sakta (known Bash patterns ke through); CI PAUSE ignore karta hai.
 - Pom-less repo (koi `pom.xml` root pe nahi) → tests "skipped (no pom.xml)", PASS. Gradle v0.1 mein nahi.
