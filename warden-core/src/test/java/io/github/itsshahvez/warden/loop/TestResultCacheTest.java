@@ -19,6 +19,13 @@ class TestResultCacheTest {
 
     private static final TestRunResult PASS =
             new TestRunResult(TestRunResult.Status.PASSED, "mvnw.cmd", List.of(), List.of(), "", Duration.ofSeconds(2), "");
+    /** A second, distinguishable result, so a lookup proves it returned the entry of the exact tree. */
+    private static final TestRunResult PASS_B =
+            new TestRunResult(TestRunResult.Status.NO_MAVEN_PROJECT, "mvn", List.of(), List.of(), "", Duration.ofSeconds(3), "no pom");
+
+    private static TestRunResult pass(int seconds) {
+        return new TestRunResult(TestRunResult.Status.PASSED, "mvnw.cmd", List.of(), List.of(), "", Duration.ofSeconds(seconds), "");
+    }
 
     private static TestRunResult fail(String method) {
         TestFailure f = new TestFailure("com.example.FooTest", method, TestFailure.Kind.FAILURE, "java.lang.AssertionError",
@@ -34,14 +41,14 @@ class TestResultCacheTest {
         assertThat(store.get("s1", "tree-a")).isEmpty();
 
         store.put("s1", "tree-a", PASS);
-        store.put("s2", "tree-b", PASS);
+        store.put("s2", "tree-b", PASS_B);
 
-        assertThat(store.get("s1", "tree-a")).isPresent();
+        assertThat(store.get("s1", "tree-a")).get().isEqualTo(PASS);
         assertThat(store.get("s1", "tree-b")).isEmpty();
-        assertThat(store.get("s2", "tree-b")).isPresent();
+        assertThat(store.get("s2", "tree-b")).get().isEqualTo(PASS_B);
         store.clear("s1");
         assertThat(store.get("s1", "tree-a")).isEmpty();
-        assertThat(store.get("s2", "tree-b")).isPresent();
+        assertThat(store.get("s2", "tree-b")).get().isEqualTo(PASS_B);
     }
 
     @Test
@@ -52,7 +59,7 @@ class TestResultCacheTest {
 
         assertThat(store.get("s1", "x")).isEmpty();
         store.put("s1", "x", PASS);
-        assertThat(store.get("s1", "x")).isPresent();
+        assertThat(store.get("s1", "x")).get().isEqualTo(PASS);
     }
 
     @Test
@@ -91,21 +98,22 @@ class TestResultCacheTest {
         store.put("s1", "fail-2", fail("b"));
 
         assertThat(store.get("s1", "pass-1")).isEmpty();
-        assertThat(store.get("s1", "fail-1")).isPresent();
-        assertThat(store.get("s1", "fail-2")).isPresent();
+        assertThat(store.get("s1", "fail-1").orElseThrow().failures()).extracting(TestFailure::method).containsExactly("a");
+        assertThat(store.get("s1", "fail-2").orElseThrow().failures()).extracting(TestFailure::method).containsExactly("b");
     }
 
     @Test
     void oldestTreesAreEvictedPastTheCap() {
         TestResultCache store = new TestResultCache(repo);
         for (int i = 0; i < TestResultCache.MAX_TREES + 3; i++) {
-            store.put("s1", "t" + i, PASS);
+            store.put("s1", "t" + i, pass(i));
         }
 
+        int last = TestResultCache.MAX_TREES + 2;
         assertThat(store.size("s1")).isEqualTo(TestResultCache.MAX_TREES);
         assertThat(store.get("s1", "t0")).isEmpty();
         assertThat(store.get("s1", "t2")).isEmpty();
-        assertThat(store.get("s1", "t3")).isPresent();
-        assertThat(store.get("s1", "t" + (TestResultCache.MAX_TREES + 2))).isPresent();
+        assertThat(store.get("s1", "t3")).get().isEqualTo(pass(3));
+        assertThat(store.get("s1", "t" + last)).get().isEqualTo(pass(last));
     }
 }
