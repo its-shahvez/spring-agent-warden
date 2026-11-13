@@ -18,12 +18,55 @@ Produces `warden-cli/target/warden.jar` (one fat jar, Java 21).
 | Command | Used by | What it does |
 |---|---|---|
 | `warden baseline` | SessionStart hook | Saves the session's base SHA. |
-| `warden guard` | PreToolUse hook | Blocks edits to `.claude/**`, `.warden/**`, `warden.yaml` and test-skipping Bash. |
+| `warden guard` | PreToolUse hook | Blocks edits to `.claude/**`, `.warden/**`, `warden.yaml`, `warden-waivers.yaml` (plus `protectedPaths`), test-skipping Bash, and `warden waive`. |
 | `warden verify --hook` | Stop hook | Static analyzers, then `mvnw -q -B test` (100 s); BLOCK → fix-pack on stderr, exit 2. |
 | `warden verify --ci --base <ref>` | CI | Same, fail-closed (exit 1). `--static-only` skips tests, `--test-timeout <s>` (default 600). |
 | `warden expand <ref>` | agent / you | Prints the full scrubbed evidence behind a fix-pack ref (`.warden/vault/`). |
+| `warden waive <rule> <symbol> --reason .. --by ..` | you (terminal only) | Records a waiver in `warden-waivers.yaml`, pinned to the code's current hash. |
 
 Exit 2 means BLOCK and nothing else. Warden's own errors exit 1 (fail-open in the hook).
+
+## Configuration: `warden.yaml`
+
+Optional, at the repo root. A missing file means the defaults. An invalid file (unknown key, bad value) makes
+Warden exit 1, which fails open in the hook and fails the build in CI.
+
+```yaml
+protectedPaths: ["CLAUDE.md", "docs/**"]   # added to the always-protected paths
+rules: { S006: BLOCK, P001: OFF }          # per-rule BLOCK | WARN | OFF
+testTimeoutSeconds: 100                    # verify --hook (keep it under the hook timeout)
+ciTestTimeoutSeconds: 600                  # verify --ci
+maxAttempts: 3                             # same-failure BLOCKs before escalating (1..7)
+maxTotalAttempts: 5                        # all BLOCKs in a session (maxAttempts..7)
+```
+
+Command-line flags (`--test-timeout`, `--protect`) win over the file. CI reads `warden.yaml` from the
+`--base` ref, so a PR cannot relax its own rules.
+
+## Waivers: `warden-waivers.yaml`
+
+When a finding is a legitimate change (say an obsolete test was deleted on purpose), a human waives it:
+
+```bash
+java -jar .warden/bin/warden.jar waive T001 OrderTest.legacyTotal --reason "feature removed" --by shahvez --expires 2026-12-31
+```
+
+This writes an entry (rule, symbol, reason, approvedBy, optional expires, contentHash) to
+`warden-waivers.yaml`. Commit that file. A matching finding then shows as WARN `waived: <reason>`.
+
+- The waiver is pinned to the symbol's current code (`contentHash`). If that code changes, the finding comes back.
+- An expired waiver is ignored and reported as W001.
+- A hand-written entry without a hash still applies, with a W002 warning.
+- `warden waive` refuses to run without an interactive terminal, and the guard blocks the agent from running
+  it or editing either file.
+- In CI, waivers added by the PR are listed in a separate **New waivers in this PR** section.
+
+Have a human own both files in review, e.g. in `.github/CODEOWNERS`:
+
+```
+/warden.yaml          @your-team/leads
+/warden-waivers.yaml  @your-team/leads
+```
 
 ## Pausing Warden
 

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.itsshahvez.warden.policy.SymbolHasher;
 import io.github.itsshahvez.warden.runner.TestFailure;
 import io.github.itsshahvez.warden.runner.TestRunResult;
 import io.github.itsshahvez.warden.runner.TestRunner;
@@ -459,6 +460,127 @@ class VerifyCommandTest {
     @Test
     void staticOnlyIsRejectedInHookMode() {
         assertThat(run(stopJson("s1"), "verify", "--hook", "--static-only")).isEqualTo(1);
+    }
+
+    // ------------------------------------------------------------------ policy + waivers (phase 5a)
+
+    private static final String DELETES_USER_WAIVER = """
+            waivers:
+              - rule: T001
+                symbol: UserServiceTest.deletesUser
+                reason: feature removed
+                approvedBy: lead
+            """;
+
+    @Test
+    void hookWaiverWithMatchingHashTurnsBlockIntoWarn() throws Exception {
+        write(TEST_FILE, ONE_TEST);
+        write("warden-waivers.yaml", DELETES_USER_WAIVER + "    contentHash: DELETED\n");
+
+        int code = run(stopJson("s1"), "verify", "--hook");
+
+        assertThat(code).as(stderr()).isZero();
+        assertThat(state()).contains("Status: PASS").contains("waived: feature removed").doesNotContain("W002");
+    }
+
+    @Test
+    void hookWaiverWithoutHashWaivesWithW002() throws Exception {
+        write(TEST_FILE, ONE_TEST);
+        write("warden-waivers.yaml", DELETES_USER_WAIVER);
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+        assertThat(state()).contains("W002");
+    }
+
+    @Test
+    void waiverIsPinnedToTheReviewedBody() throws Exception {
+        write(TEST_FILE, TWO_TESTS.replace("assertEquals(1, service.count());", "assertNotNull(service.count());"));
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        assertThat(stderr()).contains("T003").contains("UserServiceTest.createsUser");
+
+        String reviewed = new SymbolHasher(repo).hash("UserServiceTest.createsUser", TEST_FILE);
+        write("warden-waivers.yaml", """
+                waivers:
+                  - {rule: T003, symbol: UserServiceTest.createsUser, reason: count is random, approvedBy: lead, contentHash: %s}
+                """.formatted(reviewed));
+        assertThat(run(stopJson("s1"), "verify", "--hook")).as(stderr()).isZero();
+
+        write(TEST_FILE, TWO_TESTS.replace("assertEquals(1, service.count());", "assertNotNull(service.size());"));
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        assertThat(stderr()).contains("UserServiceTest.createsUser").contains("waiver hash mismatch");
+    }
+
+    @Test
+    void expiredWaiverStillBlocksAndWarns() throws Exception {
+        write(TEST_FILE, ONE_TEST);
+        write("warden-waivers.yaml", DELETES_USER_WAIVER + "    contentHash: DELETED\n    expires: 2020-01-01\n");
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        assertThat(stderr()).contains("T001").contains("W001");
+    }
+
+    @Test
+    void ruleOffInWardenYamlDropsTheFinding() throws Exception {
+        write(TEST_FILE, ONE_TEST);
+        write("warden.yaml", "rules: { T001: OFF }\n");
+
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+    }
+
+    @Test
+    void invalidPolicyFilesFailOpenInHookAndCi() throws Exception {
+        write("warden.yaml", "rules: { T001: LOUD }\n");
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(1);
+        assertThat(stderr()).contains("BLOCK, WARN or OFF");
+
+        write("warden.yaml", "");
+        write("warden-waivers.yaml", "waivers:\n  - rule: T001\n");
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(1);
+        assertThat(runNoStdin("verify", "--ci", "--base", "main", "--dir", repo.toString())).isEqualTo(1);
+    }
+
+    @Test
+    void wardenYamlAttemptLimitAndTimeoutAreUsed() throws Exception {
+        write("warden.yaml", "maxAttempts: 1\ntestTimeoutSeconds: 42\n");
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isZero();
+        assertThat(lastTimeout).isEqualTo(Duration.ofSeconds(42));
+
+        agentTouchesUnrelatedFile(1); // new tree: no cached result, so the runner is called again
+        assertThat(run(stopJson("s1"), "verify", "--hook", "--test-timeout", "7")).isZero();
+        assertThat(lastTimeout).isEqualTo(Duration.ofSeconds(7));
+
+        write(TEST_FILE, ONE_TEST);
+        assertThat(run(stopJson("s1"), "verify", "--hook")).isEqualTo(2);
+        assertThat(stderr()).contains("attempt 1/1");
+    }
+
+    @Test
+    void ciReadsWardenYamlFromBaseNotFromThePr() throws Exception {
+        write("warden.yaml", "rules: { T001: OFF }\n");
+        commit(TEST_FILE, ONE_TEST);
+
+        assertThat(runNoStdin("verify", "--ci", "--base", "main~1", "--dir", repo.toString())).isEqualTo(1);
+        assertThat(stdout()).contains("| T001 | BLOCK |");
+
+        commit(TEST_FILE, TWO_TESTS);
+        commit(TEST_FILE, ONE_TEST); // base main~1 now has warden.yaml with T001: OFF
+        assertThat(runNoStdin("verify", "--ci", "--base", "main~1", "--dir", repo.toString(), "--static-only")).isZero();
+    }
+
+    @Test
+    void ciListsNewWaiversSeparately() throws Exception {
+        write("warden-waivers.yaml", DELETES_USER_WAIVER + "    contentHash: DELETED\n");
+        commit(TEST_FILE, ONE_TEST);
+
+        int code = runNoStdin("verify", "--ci", "--base", "main~1", "--dir", repo.toString());
+
+        assertThat(code).isZero();
+        assertThat(stdout()).contains("| T001 | WARN |").contains("waived: feature removed")
+                .contains("### New waivers in this PR").contains("`UserServiceTest.deletesUser`").contains("feature removed");
+
+        commit("notes.txt", "x");
+        assertThat(runNoStdin("verify", "--ci", "--base", "main~1", "--dir", repo.toString())).isZero();
+        assertThat(stdout()).doesNotContain("New waivers in this PR");
     }
 
     // ------------------------------------------------------------------ helpers

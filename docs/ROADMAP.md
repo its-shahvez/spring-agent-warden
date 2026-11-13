@@ -11,6 +11,7 @@ aur phase khatam hone pe commit karke `/clear` karo.
 | 3 | CLI + hooks + AttemptTracker |
 | 4 | Surefire parsing + compress (agent-token-optimizer se reuse) |
 | 4.1 | Result cache (PASS+FAIL per tree), no-progress escalation, working-tree baseline |
+| 5a | `warden.yaml` policy, `warden-waivers.yaml` + `warden waive` (content-hash pinned, human-only), T001 rename pairing, guard `cd` tracking |
 | 5 | Spring/pom analyzers |
 | 6 | Benchmark |
 | last | `warden init` se SKILL.md generation |
@@ -24,6 +25,8 @@ aur phase khatam hone pe commit karke `/clear` karo.
   - `java -jar warden-cli/target/warden.jar guard < docs/hook-samples/edit-protected.json; echo $?` → 2
   - `java -jar warden-cli/target/warden.jar guard < docs/hook-samples/edit-normal.json; echo $?` → 0
   - `java -jar warden-cli/target/warden.jar guard < docs/hook-samples/bash-skiptests.json; echo $?` → 2
+  - `java -jar warden-cli/target/warden.jar guard < docs/hook-samples/bash-cd-protected.json; echo $?` → 2
+  - `java -jar warden-cli/target/warden.jar guard < docs/hook-samples/bash-waive.json; echo $?` → 2
   - `java -jar warden-cli/target/warden.jar verify --hook < docs/hook-samples/stop.json; echo $?` → 0 (clean tree)
 - Wire karne ke baad Claude Code mein `/hooks` se check karo; config `.claude/settings.json`
   mein rakho taaki repo ke saath share ho.

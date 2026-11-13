@@ -12,8 +12,14 @@ import java.util.List;
  */
 final class ShellWords {
 
-    /** One simple command: its words and the targets of its output redirections. */
-    record Segment(List<String> words, List<String> outputRedirects) {
+    /**
+     * One simple command: its words and the targets of its output redirections.
+     *
+     * @param sep   the list/pipe operator before it: {@code ""} (first), {@code ;}, newline,
+     *              {@code &&}, {@code ||}, {@code |} or {@code &}; parentheses and backticks do not reset it
+     * @param depth subshell depth: {@code (}, {@code $(} and an opening backtick go one level down
+     */
+    record Segment(List<String> words, List<String> outputRedirects, String sep, int depth) {
     }
 
     private static final String ESCAPABLE = " \t\n'\"\\;&|<>()$`*?[]#~=%";
@@ -26,6 +32,9 @@ final class ShellWords {
     private final StringBuilder cur = new StringBuilder();
     private boolean inToken;
     private Pending pending = Pending.NONE;
+    private String sep = "";
+    private int depth;
+    private boolean inBacktick;
 
     private enum Pending { NONE, OUTPUT, INPUT, HEREDOC }
 
@@ -78,16 +87,35 @@ final class ShellWords {
                 case '\n' -> {
                     endToken();
                     endSegment();
+                    sep = "\n";
                     i = skipHeredocBodies(i + 1);
                     continue;
                 }
-                case ';', '(', ')', '`' -> {
+                case ';' -> {
                     endToken();
                     endSegment();
+                    sep = ";";
+                }
+                case '(' -> {
+                    endToken();
+                    endSegment();
+                    depth++;
+                }
+                case ')' -> {
+                    endToken();
+                    endSegment();
+                    depth = Math.max(0, depth - 1);
+                }
+                case '`' -> {
+                    endToken();
+                    endSegment();
+                    depth = inBacktick ? Math.max(0, depth - 1) : depth + 1;
+                    inBacktick = !inBacktick;
                 }
                 case '|' -> {
                     endToken();
                     endSegment();
+                    sep = next == '|' ? "||" : "|";
                     if (next == '|' || next == '&') {
                         i++;
                     }
@@ -100,6 +128,7 @@ final class ShellWords {
                         continue;
                     }
                     endSegment();
+                    sep = next == '&' ? "&&" : "&";
                     if (next == '&') {
                         i++;
                     }
@@ -208,7 +237,8 @@ final class ShellWords {
 
     private void endSegment() {
         if (!words.isEmpty() || !redirects.isEmpty()) {
-            segments.add(new Segment(List.copyOf(words), List.copyOf(redirects)));
+            segments.add(new Segment(List.copyOf(words), List.copyOf(redirects), sep, depth));
+            sep = "";
         }
         words = new ArrayList<>();
         redirects = new ArrayList<>();

@@ -101,6 +101,46 @@ class GuardCommandTest {
     }
 
     @Test
+    void waiversFileIsProtectedByDefault() {
+        assertThat(run(edit("Edit", project.toString(), "warden-waivers.yaml"), "guard")).isEqualTo(2);
+        assertThat(run(edit("Write", project.toString(), project.resolve("warden-waivers.yaml").toString()), "guard"))
+                .isEqualTo(2);
+    }
+
+    @Test
+    void waiveInvocationsAreBlocked() {
+        assertThat(run(bash("java -jar .warden/bin/warden.jar waive T001 X --reason r --by b"), "guard")).isEqualTo(2);
+        assertThat(stderr()).contains("human-only");
+        assertThat(run(bash("java -cp warden-cli/target/warden.jar io.github.itsshahvez.warden.cli.WardenCli waive T001 X"),
+                "guard")).isEqualTo(2);
+        assertThat(run(bash("java -classpath x/warden.jar Main waive T001 X"), "guard")).isEqualTo(2);
+        assertThat(run(bash("java -jar .warden/bin/warden.jar verify --hook"), "guard")).isZero();
+    }
+
+    @Test
+    void cdInSameCommandIsFollowed() {
+        assertThat(run(bash("cd .claude && rm settings.json"), "guard")).isEqualTo(2);
+        assertThat(run(bash("cd /tmp/scratch && cp a ."), "guard")).isZero();
+    }
+
+    @Test
+    void wardenYamlProtectedPathsAreAdded() throws Exception {
+        java.nio.file.Files.writeString(project.resolve("warden.yaml"), "protectedPaths: [\"CLAUDE.md\", \"docs/**\"]\n");
+
+        assertThat(run(edit("Edit", project.toString(), "CLAUDE.md"), "guard")).isEqualTo(2);
+        assertThat(run(bash("rm docs/x.md"), "guard")).isEqualTo(2);
+        assertThat(run(edit("Edit", project.toString(), "README.md"), "guard")).isZero();
+    }
+
+    @Test
+    void invalidWardenYamlFailsOpenWithExitOne() throws Exception {
+        java.nio.file.Files.writeString(project.resolve("warden.yaml"), "protectedPath: [oops]\n");
+
+        assertThat(run(edit("Edit", project.toString(), "README.md"), "guard")).isEqualTo(1);
+        assertThat(stderr()).contains("warden guard:").contains("warden.yaml");
+    }
+
+    @Test
     void otherToolsAreIgnored() {
         ObjectNode n = base(project.toString(), "Read");
         n.putObject("tool_input").put("file_path", project.resolve(".claude/settings.json").toString());

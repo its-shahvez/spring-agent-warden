@@ -69,6 +69,18 @@ public final class PathNormalizer {
         return Optional.empty();
     }
 
+    /**
+     * {@code raw} made absolute against {@code baseDir} (itself absolute), {@code /}-separated and
+     * collapsed. Absolute {@code raw} is only normalized. Used for paths after a {@code cd} in a Bash command.
+     */
+    public String resolve(String baseDir, String raw) {
+        String s = toSlashes(raw.strip());
+        if (isAbsolute(s)) {
+            return collapse(s);
+        }
+        return collapse(toSlashes(baseDir.strip()) + "/" + s);
+    }
+
     private String toSlashes(String s) {
         String t = s.replace('\\', '/');
         if (caseInsensitive) {

@@ -237,6 +237,19 @@ public final class GitClient {
         return run("cat-file", "blob", sha + ":" + path);
     }
 
+    /** Content of {@code path} at {@code ref}, or empty when the ref has no such file. */
+    public Optional<String> showFile(String ref, String path) {
+        Objects.requireNonNull(ref, "ref");
+        Objects.requireNonNull(path, "path");
+        if (ref.isBlank() || ref.startsWith("-")) {
+            throw new GitException("invalid ref: '" + ref + "'");
+        }
+        if (exec(List.of("cat-file", "-e", ref + ":" + path)).exit != 0) {
+            return Optional.empty();
+        }
+        return Optional.of(show(ref, path));
+    }
+
     // ---------------------------------------------------------------- process plumbing
 
     private String run(String... args) {

@@ -152,6 +152,106 @@ class BashCommandGuardTest {
         assertThat(g.check("rm -rf warden-core/src/main").blocked()).isFalse();
     }
 
+    // ------------------------------------------------------------ cd in the same command (phase 5a)
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "cd .claude && rm settings.json",
+            "cd .claude; rm settings.json",
+            "cd .claude\nrm settings.json",
+            "cd ./.claude && echo hi && rm settings.json",
+            "cd .claude && cat x > settings.json",
+            "cd \"C:\\Projects\\x\\.warden\" && rm -rf state",
+            "cd /c/Projects/x/.warden && rm attempts.json",
+            "cd -P .claude && rm settings.json",
+            "pushd .claude && rm settings.json",
+            "cd warden-core && rm ../warden.yaml",
+            "cd sub && cd .. && rm .claude/x",
+            "cd sub && cd ../.claude && rm x",
+            "(cd /tmp && rm x); rm .claude/settings.json",
+            "cd /tmp | rm .claude/x",
+            "cd /tmp & rm .claude/x",
+            "cd .claude || rm settings.json",
+            "cd /tmp || rm .claude/settings.json",
+            "cd .claude && (rm settings.json)",
+            "bash -c \"cd .claude && rm settings.json\"",
+            "cd .claude && bash -c 'rm settings.json'",
+            "cd $HOME && rm -rf .",
+            "cd warden-core && rm -rf src/test/resources/fixtures/T001",
+    })
+    void cdIsFollowedForRelativePaths(String cmd) {
+        assertThat(guard.check(cmd).blocked()).as(cmd).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "cd /tmp/scratch && cp a .",
+            "cd /tmp/scratch; rm -rf .",
+            "cd /tmp/scratch && rm warden.yaml .claude/settings.json",
+            "cd /tmp/scratch && echo x > warden.yaml",
+            "cd warden-core && rm settings.json",
+            "cd warden-core && cp a .",
+            "(cd .claude && ls); rm settings.json",
+            "cd .claude | true; rm settings.json",
+    })
+    void cdAwayFromProtectedPathsAllowsRelativeWrites(String cmd) {
+        assertThat(guard.check(cmd).blocked()).as(cmd).isFalse();
+    }
+
+    @Test
+    void cdIntoProtectedDirThenNonWritingCommandsIsAllowed() {
+        assertThat(guard.check("cd .claude && cat settings.json && ls -la").blocked()).isFalse();
+    }
+
+    // ------------------------------------------------------------ waivers are human-only (phase 5a)
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "warden waive T001 A.x --reason r --by b",
+            "./warden waive T001 A.x --reason r --by b",
+            "warden.cmd waive T001 A.x --reason r --by b",
+            "java -jar .warden/bin/warden.jar waive T001 A.x --reason r --by b",
+            "java -jar \"$CLAUDE_PROJECT_DIR/.warden/bin/warden.jar\" waive T001 A.x --reason r --by b",
+            "java -Xmx64m -jar warden-cli/target/warden.jar waive T001 A.x",
+            "java -cp warden-cli/target/warden.jar io.github.itsshahvez.warden.cli.WardenCli waive T001 A.x",
+            "java -classpath /opt/warden-all.jar io.github.itsshahvez.warden.cli.WardenCli waive T001 A.x",
+            "java --class-path=lib/Warden.jar Main waive T001 A.x",
+            "C:\\jdk\\bin\\java.exe -jar warden.jar waive T001 A.x",
+            "echo ok && java -jar warden.jar waive T001 A.x",
+            "bash -c 'java -jar warden.jar waive T001 A.x'",
+            "env FOO=1 java -jar warden.jar waive T001 A.x",
+    })
+    void blocksWaiveInvocations(String cmd) {
+        GuardDecision d = guard.check(cmd);
+
+        assertThat(d.blocked()).as(cmd).isTrue();
+        assertThat(d.reason()).contains("human-only");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "java -jar .warden/bin/warden.jar verify --hook",
+            "java -jar warden.jar expand WARDEN-ab12",
+            "java -jar other.jar waive",
+            "echo warden waive",
+            "grep -r waive docs",
+            "cat warden-waivers.yaml",
+    })
+    void allowsOtherWardenAndWaiveMentions(String cmd) {
+        assertThat(guard.check(cmd).blocked()).as(cmd).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "rm warden-waivers.yaml",
+            "echo x >> warden-waivers.yaml",
+            "sed -i 's/a/b/' warden-waivers.yaml",
+            "git checkout -- warden-waivers.yaml",
+    })
+    void waiversFileIsProtectedByDefault(String cmd) {
+        assertThat(guard.check(cmd).blocked()).as(cmd).isTrue();
+    }
+
     @Test
     void caseSensitiveGuardStillCatchesExactCase() {
         BashCommandGuard cs = new BashCommandGuard(

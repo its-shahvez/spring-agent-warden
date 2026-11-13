@@ -16,6 +16,7 @@ import com.github.javaparser.printer.configuration.DefaultPrinterConfiguration.C
 import io.github.itsshahvez.warden.analyzer.Analyzer;
 import io.github.itsshahvez.warden.analyzer.test.AssertionExtractor.Assertion;
 import io.github.itsshahvez.warden.model.ChangeSet;
+import io.github.itsshahvez.warden.model.ChangeType;
 import io.github.itsshahvez.warden.model.FilePair;
 import io.github.itsshahvez.warden.model.Finding;
 import io.github.itsshahvez.warden.model.Severity;
@@ -40,7 +41,9 @@ import java.util.stream.Collectors;
  *   <li>T000 WARN: a file could not be parsed; it is skipped, never a crash.</li>
  * </ul>
  * Methods are matched across the whole ChangeSet, so moving a test between files/classes with an
- * identical body is a rename, not a deletion.
+ * identical body is a rename, not a deletion. Inside a renamed test file (git RENAMED, or a strict
+ * one-to-one DELETED + ADDED pair, see {@link #renames}) methods are matched by name alone, so a class
+ * rename with an API change is compared by T003 instead of reported as T001.
  */
 public final class TestTamperAnalyzer implements Analyzer {
 
@@ -57,9 +60,13 @@ public final class TestTamperAnalyzer implements Analyzer {
         bodyPrinter = new DefaultPrettyPrinter(cfg);
     }
 
-    private record TestMethod(String key, String symbol, String classSymbol, String file, int line,
+    private record TestMethod(String key, String symbol, String classSymbol, String name, String file, int line,
                               String body, boolean methodDisabled, boolean classDisabled,
                               long strong, long weak) {
+    }
+
+    /** A deleted/added (or git-renamed) pair of test files whose methods are matched by name only. */
+    private record FileRename(String oldPath, String newPath) {
     }
 
     @Override
@@ -89,7 +96,7 @@ public final class TestTamperAnalyzer implements Analyzer {
             a.ifPresent(cu -> collect(cu, fp.path(), after));
         }
 
-        Map<TestMethod, TestMethod> pairs = match(before, after);
+        Map<TestMethod, TestMethod> pairs = match(before, after, renames(changes, before, after));
 
         for (TestMethod gone : before.values()) {
             if (!pairs.containsKey(gone)) {
@@ -129,8 +136,65 @@ public final class TestTamperAnalyzer implements Analyzer {
         return findings;
     }
 
-    /** before → after. Pass 1: same key. Pass 2: identical normalized body (rename/move). */
-    private static Map<TestMethod, TestMethod> match(Map<String, TestMethod> before, Map<String, TestMethod> after) {
+    /**
+     * File renames whose methods may be matched by name alone: every git RENAMED pair, plus a DELETED +
+     * ADDED pair when (a) it is the only deleted and the only added {@code .java} file in its directory,
+     * (b) both are under {@code src/test/}, and (c) at least half of the deleted file's test method names
+     * exist in the added file. Anything else is not a rename (T001 fires; a waiver is the way out).
+     */
+    private static List<FileRename> renames(ChangeSet changes, Map<String, TestMethod> before, Map<String, TestMethod> after) {
+        List<FileRename> out = new ArrayList<>();
+        Map<String, List<String>> deletedByDir = new LinkedHashMap<>();
+        Map<String, List<String>> addedByDir = new LinkedHashMap<>();
+        for (FilePair fp : changes.files()) {
+            if (fp.changeType() == ChangeType.RENAMED && isJava(fp.path()) && isJava(fp.oldPath())) {
+                out.add(new FileRename(fp.oldPath(), fp.path()));
+            } else if (fp.changeType() == ChangeType.DELETED && isJava(fp.path())) {
+                deletedByDir.computeIfAbsent(dir(fp.path()), k -> new ArrayList<>()).add(fp.path());
+            } else if (fp.changeType() == ChangeType.ADDED && isJava(fp.path())) {
+                addedByDir.computeIfAbsent(dir(fp.path()), k -> new ArrayList<>()).add(fp.path());
+            }
+        }
+        for (Map.Entry<String, List<String>> e : deletedByDir.entrySet()) {
+            List<String> added = addedByDir.getOrDefault(e.getKey(), List.of());
+            if (e.getValue().size() != 1 || added.size() != 1) {
+                continue;
+            }
+            String oldPath = e.getValue().get(0);
+            String newPath = added.get(0);
+            if (!isTestSource(oldPath) || !isTestSource(newPath)) {
+                continue;
+            }
+            Set<String> oldNames = namesIn(before, oldPath);
+            Set<String> newNames = namesIn(after, newPath);
+            long shared = oldNames.stream().filter(newNames::contains).count();
+            if (!oldNames.isEmpty() && shared * 2 >= oldNames.size()) {
+                out.add(new FileRename(oldPath, newPath));
+            }
+        }
+        return out;
+    }
+
+    private static Set<String> namesIn(Map<String, TestMethod> methods, String file) {
+        return methods.values().stream().filter(m -> m.file().equals(file)).map(TestMethod::name)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    private static String dir(String path) {
+        int slash = path.lastIndexOf('/');
+        return slash < 0 ? "" : path.substring(0, slash);
+    }
+
+    private static boolean isTestSource(String path) {
+        return path.startsWith("src/test/") || path.contains("/src/test/");
+    }
+
+    /**
+     * before → after. Pass 1: same key. Pass 2: inside a file rename, same method name (class and
+     * params ignored). Pass 3: identical normalized body (rename/move anywhere).
+     */
+    private static Map<TestMethod, TestMethod> match(Map<String, TestMethod> before, Map<String, TestMethod> after,
+                                                     List<FileRename> renames) {
         Map<TestMethod, TestMethod> pairs = new LinkedHashMap<>();
         List<TestMethod> unmatchedAfter = new ArrayList<>();
         for (TestMethod a : after.values()) {
@@ -139,6 +203,21 @@ public final class TestTamperAnalyzer implements Analyzer {
                 pairs.put(b, a);
             } else {
                 unmatchedAfter.add(a);
+            }
+        }
+        for (FileRename r : renames) {
+            for (TestMethod b : before.values()) {
+                if (pairs.containsKey(b) || !b.file().equals(r.oldPath())) {
+                    continue;
+                }
+                for (Iterator<TestMethod> it = unmatchedAfter.iterator(); it.hasNext(); ) {
+                    TestMethod a = it.next();
+                    if (a.file().equals(r.newPath()) && a.name().equals(b.name())) {
+                        pairs.put(b, a);
+                        it.remove();
+                        break;
+                    }
+                }
             }
         }
         for (TestMethod b : before.values()) {
@@ -174,6 +253,7 @@ public final class TestTamperAnalyzer implements Analyzer {
                     pkg + classSymbol + "#" + m.getNameAsString() + "(" + params + ")",
                     classSymbol + "." + m.getNameAsString(),
                     classSymbol,
+                    m.getNameAsString(),
                     file,
                     m.getBegin().map(p -> p.line).orElse(0),
                     m.getBody().map(bodyPrinter::print).orElse(""),

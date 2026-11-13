@@ -5,6 +5,8 @@ import io.github.itsshahvez.warden.guard.GuardDecision;
 import io.github.itsshahvez.warden.guard.PathNormalizer;
 import io.github.itsshahvez.warden.guard.ProtectedPathGuard;
 import io.github.itsshahvez.warden.model.HookInput;
+import io.github.itsshahvez.warden.policy.WardenPolicy;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -15,8 +17,11 @@ import picocli.CommandLine.ParentCommand;
 
 /**
  * PreToolUse hook. Edit/Write/MultiEdit: blocks writes to protected paths. Bash: blocks test
- * skipping and writes to protected paths. Block = reason on stderr + exit 2. Bad input or any
- * internal error = exit 1 (fail-open). Never writes stdout.
+ * skipping, writes to protected paths and {@code warden waive}. Protected = the defaults
+ * ({@code .claude/**}, {@code .warden/**}, {@code warden.yaml}, {@code warden-waivers.yaml}) +
+ * {@code protectedPaths} from {@code warden.yaml} in the hook cwd + {@code --protect}. Block = reason on
+ * stderr + exit 2. Bad input, invalid {@code warden.yaml} or any internal error = exit 1 (fail-open).
+ * Never writes stdout.
  */
 @Command(name = "guard", description = "PreToolUse hook: block edits to protected paths and test-skipping commands (reads hook JSON on stdin).")
 final class GuardCommand implements Callable<Integer> {
@@ -28,7 +33,8 @@ final class GuardCommand implements Callable<Integer> {
 
     @Option(names = "--protect", paramLabel = "<glob>",
             description = "Extra protected path glob, relative to the project dir (repeatable). "
-                    + ".claude/**, .warden/** and warden.yaml are always protected.")
+                    + ".claude/**, .warden/**, warden.yaml and warden-waivers.yaml are always protected; "
+                    + "warden.yaml protectedPaths are added too.")
     List<String> protect = new ArrayList<>();
 
     @Option(names = "--case-insensitive", hidden = true, arity = "1",
@@ -41,7 +47,9 @@ final class GuardCommand implements Callable<Integer> {
             HookInput input = HookInput.parse(parent.in);
             String cwd = input.cwd() != null && !input.cwd().isBlank() ? input.cwd() : System.getProperty("user.dir");
             boolean ci = caseInsensitive != null ? caseInsensitive : PathNormalizer.defaultCaseInsensitive();
-            ProtectedPathGuard paths = new ProtectedPathGuard(new PathNormalizer(cwd, ci), protect);
+            List<String> globs = new ArrayList<>(WardenPolicy.load(Path.of(cwd)).protectedPaths());
+            globs.addAll(protect);
+            ProtectedPathGuard paths = new ProtectedPathGuard(new PathNormalizer(cwd, ci), globs);
             String tool = input.toolName() == null ? "" : input.toolName();
             GuardDecision decision = switch (tool) {
                 case "Edit", "Write", "MultiEdit" -> checkEdit(paths, tool, input.filePath());

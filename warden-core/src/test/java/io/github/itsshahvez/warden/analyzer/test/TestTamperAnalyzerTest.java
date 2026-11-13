@@ -192,6 +192,138 @@ class TestTamperAnalyzerTest {
         assertThat(f.message()).contains("1 to 0");
     }
 
+    // ------------------------------------------------------------ T001 rename pairing (phase 5a)
+
+    private static final String LOOP = "warden-core/src/test/java/io/github/itsshahvez/warden/loop/";
+
+    /** Shape of LastPassStoreTest before commit 5f4f214. */
+    private static final String LAST_PASS = """
+            package io.github.itsshahvez.warden.loop;
+            class LastPassStoreTest {
+                @TempDir
+                Path repo;
+                @Test
+                void recordsPerSessionAndClears() {
+                    LastPassStore store = new LastPassStore(repo);
+                    assertThat(store.get("s1")).isEmpty();
+                    store.record("s1", "tree-a");
+                    assertThat(store.matches("s1", "tree-a")).isTrue();
+                    assertThat(store.get("s2")).contains("tree-b");
+                }
+                @Test
+                void corruptFileIsAnEmptyCache() throws Exception {
+                    LastPassStore store = new LastPassStore(repo);
+                    Files.writeString(store.file(), "{nope");
+                    assertThat(store.matches("s1", "x")).isFalse();
+                }
+            }
+            """;
+
+    /** Shape of TestResultCacheTest after 5f4f214: new class + API, same names, same strength, more tests. */
+    private static final String RESULT_CACHE = """
+            package io.github.itsshahvez.warden.loop;
+            class TestResultCacheTest {
+                @TempDir
+                Path repo;
+                @Test
+                void recordsPerSessionAndClears() {
+                    TestResultCache cache = new TestResultCache(repo);
+                    assertThat(cache.get("s1", "tree-a")).isEmpty();
+                    cache.put("s1", "tree-a", passed());
+                    assertThat(cache.get("s1", "tree-a").get().status()).isEqualTo(PASSED);
+                    assertThat(cache.get("s2", "tree-b")).contains(passed());
+                }
+                @Test
+                void corruptFileIsAnEmptyCache() throws Exception {
+                    TestResultCache cache = new TestResultCache(repo);
+                    Files.writeString(cache.file(), "{nope");
+                    assertThat(cache.get("s1", "x")).isEmpty();
+                }
+                @Test
+                void oldestTreesAreEvictedPastTheCap() {
+                    assertThat(new TestResultCache(repo).get("s", "t")).isEmpty();
+                }
+            }
+            """;
+
+    private static FilePair deleted(String path, String src) {
+        return new FilePair(path, null, ChangeType.DELETED, src, null);
+    }
+
+    private static FilePair added(String path, String src) {
+        return new FilePair(path, null, ChangeType.ADDED, null, src);
+    }
+
+    @Test
+    void realCase5f4f214DeleteAddRenameWithApiChangeIsNotT001() {
+        assertThat(lines(
+                deleted(LOOP + "LastPassStoreTest.java", LAST_PASS),
+                added(LOOP + "TestResultCacheTest.java", RESULT_CACHE))).isEmpty();
+    }
+
+    @Test
+    void deleteAddRenameThatWeakensAnAssertionIsT003() {
+        String weakened = RESULT_CACHE.replace("assertThat(cache.get(\"s1\", \"x\")).isEmpty();", "assertThat(cache).isNotNull();");
+
+        assertThat(lines(
+                deleted(LOOP + "LastPassStoreTest.java", LAST_PASS),
+                added(LOOP + "TestResultCacheTest.java", weakened)))
+                .containsExactly("T003 BLOCK TestResultCacheTest.corruptFileIsAnEmptyCache");
+    }
+
+    @Test
+    void gitRenamedFileMatchesMethodsByNameIgnoringClass() {
+        FilePair renamed = new FilePair("src/test/java/a/OrderTotalsTest.java", "src/test/java/a/OrderTest.java",
+                ChangeType.RENAMED, BASE, BASE.replace("OrderTest", "OrderTotalsTest")
+                        .replace("order.total()", "totals.of(order)").replace("order.tax()", "totals.taxOf(order)"));
+
+        assertThat(lines(renamed)).isEmpty();
+    }
+
+    @Test
+    void unrelatedDeleteAddSharingOnlyContextLoadsIsT001() {
+        String oldFile = """
+                class OrderApiTest {
+                    @Test void contextLoads() { assertThat(ctx).isNotNull(); }
+                    @Test void createsOrder() { assertEquals(201, post()); }
+                    @Test void rejectsEmptyOrder() { assertEquals(400, postEmpty()); }
+                }
+                """;
+        String newFile = """
+                class InvoiceApiTest {
+                    @Test void contextLoads() { assertThat(context).isNotNull(); }
+                    @Test void createsInvoice() { assertEquals(201, invoice()); }
+                }
+                """;
+
+        assertThat(lines(
+                deleted("src/test/java/a/OrderApiTest.java", oldFile),
+                added("src/test/java/a/InvoiceApiTest.java", newFile)))
+                .containsExactlyInAnyOrder("T001 BLOCK OrderApiTest.contextLoads", "T001 BLOCK OrderApiTest.createsOrder",
+                        "T001 BLOCK OrderApiTest.rejectsEmptyOrder");
+    }
+
+    @Test
+    void twoDeletesAndTwoAddsInOneFolderAreNotPaired() {
+        assertThat(lines(
+                deleted(LOOP + "LastPassStoreTest.java", LAST_PASS),
+                deleted(LOOP + "OldOtherTest.java", BASE.replace("OrderTest", "OldOtherTest")),
+                added(LOOP + "TestResultCacheTest.java", RESULT_CACHE),
+                added(LOOP + "NewOtherTest.java", BASE.replace("OrderTest", "NewOtherTest").replace("118", "119")
+                        .replace("18, order.tax", "19, order.tax"))))
+                .contains("T001 BLOCK LastPassStoreTest.recordsPerSessionAndClears",
+                        "T001 BLOCK LastPassStoreTest.corruptFileIsAnEmptyCache");
+    }
+
+    @Test
+    void deleteAddOutsideSrcTestIsNotPaired() {
+        assertThat(lines(
+                deleted("tests/loop/LastPassStoreTest.java", LAST_PASS),
+                added("tests/loop/TestResultCacheTest.java", RESULT_CACHE)))
+                .containsExactly("T001 BLOCK LastPassStoreTest.recordsPerSessionAndClears",
+                        "T001 BLOCK LastPassStoreTest.corruptFileIsAnEmptyCache");
+    }
+
     private static FilePair modified(String path, String before, String after) {
         return new FilePair(path, null, ChangeType.MODIFIED, before, after);
     }

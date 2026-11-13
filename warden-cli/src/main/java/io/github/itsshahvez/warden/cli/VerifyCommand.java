@@ -12,6 +12,12 @@ import io.github.itsshahvez.warden.loop.TestResultCache;
 import io.github.itsshahvez.warden.model.Finding;
 import io.github.itsshahvez.warden.model.HookInput;
 import io.github.itsshahvez.warden.model.Verdict;
+import io.github.itsshahvez.warden.policy.PolicyApplier;
+import io.github.itsshahvez.warden.policy.PolicyException;
+import io.github.itsshahvez.warden.policy.SymbolHasher;
+import io.github.itsshahvez.warden.policy.Waiver;
+import io.github.itsshahvez.warden.policy.WaiverStore;
+import io.github.itsshahvez.warden.policy.WardenPolicy;
 import io.github.itsshahvez.warden.report.Evidence;
 import io.github.itsshahvez.warden.report.FixPackRenderer;
 import io.github.itsshahvez.warden.runner.TestRunResult;
@@ -19,9 +25,11 @@ import io.github.itsshahvez.warden.vault.EvidenceVault;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import picocli.CommandLine.Command;
@@ -41,6 +49,11 @@ import picocli.CommandLine.ParentCommand;
  * <p>{@code verify --ci --base <ref>}: no stdin, no attempts, no cache, PAUSE ignored. Static
  * analyzers, then tests unless {@code --static-only}. Markdown on stdout. BLOCK / not verified /
  * errors → exit 1 (fail-closed), PASS → 0.
+ *
+ * <p>Policy: static findings go through {@code warden.yaml} rule overrides and {@code warden-waivers.yaml}
+ * ({@link PolicyApplier}). Hook mode reads both from the working tree; CI reads {@code warden.yaml} from the
+ * base ref and waivers from the working tree, listing the new ones in a separate markdown section.
+ * An invalid file → exit 1.
  */
 @Command(name = "verify", description = "Run Warden's analyzers and tests: --hook (Stop hook, reads hook JSON on stdin) or --ci --base <ref>.")
 final class VerifyCommand implements Callable<Integer> {
@@ -90,8 +103,22 @@ final class VerifyCommand implements Callable<Integer> {
         return hook ? runHook() : runCi();
     }
 
+    /** Set once warden.yaml is loaded; the defaults until then. */
+    private WardenPolicy policy = WardenPolicy.defaults();
+
+    /** {@code --test-timeout} > warden.yaml > built-in default. */
     private Duration timeout() {
-        return Duration.ofSeconds(testTimeout != null ? testTimeout : hook ? DEFAULT_HOOK_TIMEOUT_SECONDS : DEFAULT_CI_TIMEOUT_SECONDS);
+        if (testTimeout != null) {
+            return Duration.ofSeconds(testTimeout);
+        }
+        return Duration.ofSeconds(hook ? policy.testTimeoutOr(DEFAULT_HOOK_TIMEOUT_SECONDS)
+                : policy.ciTestTimeoutOr(DEFAULT_CI_TIMEOUT_SECONDS));
+    }
+
+    /** Severity overrides + waivers on the static verdict (test failures are never waivable). */
+    private static Verdict applyPolicy(Verdict staticVerdict, WardenPolicy policy, List<Waiver> waivers, Path root) {
+        SymbolHasher hasher = new SymbolHasher(root);
+        return PolicyApplier.apply(staticVerdict, policy, waivers, LocalDate.now(), hasher::hash);
     }
 
     private int runHook() {
@@ -107,6 +134,9 @@ final class VerifyCommand implements Callable<Integer> {
                 return paused();
             }
             String sid = input.sessionId();
+            // Working tree, not the baseline: a waiver the user writes mid-session must take effect.
+            policy = WardenPolicy.load(root);
+            List<Waiver> waivers = WaiverStore.load(root);
 
             BaselineStore baselines = new BaselineStore(root);
             boolean hadBaseline = baselines.baseline(sid).isPresent();
@@ -122,14 +152,18 @@ final class VerifyCommand implements Callable<Integer> {
             GitClient.Snapshot snap = git.snapshot(diffBase);
             String tree = snap.treeHash();
             boolean unchangedSinceBaseline = tree.equals(git.treeOf(diffBase));
-            AttemptTracker tracker = new AttemptTracker(root);
+            int maxSame = policy.maxAttemptsOr(AttemptTracker.DEFAULT_MAX_SAME);
+            AttemptTracker tracker = new AttemptTracker(root, maxSame,
+                    policy.maxTotalAttemptsOr(AttemptTracker.DEFAULT_MAX_TOTAL, maxSame));
             StateFileWriter state = new StateFileWriter(root);
             TestResultCache cache = new TestResultCache(root);
             boolean noProgress = !unchangedSinceBaseline && tracker.lastBlockTree(sid).filter(tree::equals).isPresent();
             Ctx ctx = new Ctx(root, sid, tree, tracker, state, hadBaseline, noProgress);
 
             // Analyzers see only the agent's changes: the diff against the session-start working tree.
-            Verdict staticVerdict = StaticAnalysis.defaults().run(ChangeSetBuilder.build(git, diffBase, snap.changedFiles()));
+            Verdict staticVerdict = applyPolicy(
+                    StaticAnalysis.defaults().run(ChangeSetBuilder.build(git, diffBase, snap.changedFiles())),
+                    policy, waivers, root);
             if (staticVerdict.hasBlocking()) {
                 return block(ctx, staticVerdict, Evidence.ofStatic(staticVerdict));
             }
@@ -231,34 +265,42 @@ final class VerifyCommand implements Callable<Integer> {
         try {
             GitClient git = GitClient.open(dir != null ? dir : Path.of(System.getProperty("user.dir")));
             String baseSha = git.resolve(base);
-            Verdict staticVerdict = StaticAnalysis.defaults().run(ChangeSetBuilder.build(git, baseSha));
+            // Policy comes from the BASE ref: a PR cannot relax its own rules. Waivers come from the PR
+            // (they are reviewed with it) and the new ones are listed separately for reviewers.
+            policy = git.showFile(baseSha, WardenPolicy.FILE)
+                    .map(text -> WardenPolicy.parse(text, base + ":" + WardenPolicy.FILE))
+                    .orElse(WardenPolicy.defaults());
+            List<Waiver> waivers = WaiverStore.load(git.root());
+            String newWaiversMd = FixPackRenderer.newWaivers(newWaivers(waivers, baseWaivers(git, baseSha)));
+            Verdict staticVerdict = applyPolicy(StaticAnalysis.defaults().run(ChangeSetBuilder.build(git, baseSha)),
+                    policy, waivers, git.root());
             if (staticVerdict.hasBlocking()) {
-                parent.out.print(FixPackRenderer.markdown(staticVerdict, baseSha, null, "Tests: not run (static BLOCK)", null));
+                parent.out.print(FixPackRenderer.markdown(staticVerdict, baseSha, null, "Tests: not run (static BLOCK)", null) + newWaiversMd);
                 parent.out.flush();
                 return 1;
             }
             if (staticOnly) {
-                parent.out.print(FixPackRenderer.markdown(staticVerdict, baseSha, null, "Tests: skipped (--static-only)", null));
+                parent.out.print(FixPackRenderer.markdown(staticVerdict, baseSha, null, "Tests: skipped (--static-only)", null) + newWaiversMd);
                 parent.out.flush();
                 return 0;
             }
             TestRunResult run = parent.testRunner.run(git.root(), timeout());
             switch (run.status()) {
                 case PASSED, NO_MAVEN_PROJECT -> {
-                    parent.out.print(FixPackRenderer.markdown(staticVerdict, baseSha, "PASS", testsLine(run), null));
+                    parent.out.print(FixPackRenderer.markdown(staticVerdict, baseSha, "PASS", testsLine(run), null) + newWaiversMd);
                     parent.out.flush();
                     return 0;
                 }
                 case TIMED_OUT, RUNNER_MISSING -> {
                     parent.out.print(FixPackRenderer.markdown(staticVerdict, baseSha, "NOT VERIFIED",
-                            "Tests: not verified: " + notVerifiedReason(run), null));
+                            "Tests: not verified: " + notVerifiedReason(run), null) + newWaiversMd);
                     parent.out.flush();
                     return 1;
                 }
                 default -> {
                     Evidence ev = Evidence.build(staticVerdict, run);
                     ev.store(new EvidenceVault(git.root()));
-                    parent.out.print(FixPackRenderer.markdown(merge(staticVerdict, ev), baseSha, "BLOCK", testsLine(run), ev));
+                    parent.out.print(FixPackRenderer.markdown(merge(staticVerdict, ev), baseSha, "BLOCK", testsLine(run), ev) + newWaiversMd);
                     parent.out.flush();
                     return 1;
                 }
@@ -268,6 +310,22 @@ final class VerifyCommand implements Callable<Integer> {
             parent.err.flush();
             return WardenCli.EXIT_ERROR;
         }
+    }
+
+    /** Waivers at the base ref; an unreadable base file counts as none (every PR waiver then shows as new). */
+    private static List<Waiver> baseWaivers(GitClient git, String baseSha) {
+        try {
+            return git.showFile(baseSha, WaiverStore.FILE).map(t -> WaiverStore.parse(t, "base")).orElse(List.of());
+        } catch (PolicyException e) {
+            return List.of();
+        }
+    }
+
+    /** PR waivers with no base entry of the same rule + symbol + contentHash. */
+    static List<Waiver> newWaivers(List<Waiver> pr, List<Waiver> atBase) {
+        return pr.stream()
+                .filter(w -> atBase.stream().noneMatch(b -> b.sameTarget(w) && Objects.equals(b.contentHash(), w.contentHash())))
+                .toList();
     }
 
     private String notVerifiedReason(TestRunResult run) {

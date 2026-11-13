@@ -22,7 +22,7 @@ import java.util.Set;
 public final class ProtectedPathGuard {
 
     /** Always protected, whatever the configuration says. */
-    public static final List<String> DEFAULTS = List.of(".claude/**", ".warden/**", "warden.yaml");
+    public static final List<String> DEFAULTS = List.of(".claude/**", ".warden/**", "warden.yaml", "warden-waivers.yaml");
 
     private static final Set<String> SKIP_DIRS = Set.of(".git", "target", "node_modules");
     private static final int MAX_SEARCH_DEPTH = 12;

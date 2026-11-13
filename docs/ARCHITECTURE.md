@@ -15,7 +15,7 @@ spring-agent-warden/
 ├── warden-core/src/main/java/.../warden/
 │   ├── model/      Finding, Severity, Verdict, ChangeSet, FilePair (records)
 │   ├── git/        GitClient, BaselineStore      # session start ka base SHA + working-tree snapshot
-│   ├── policy/     WardenPolicy, WaiverStore     # warden.yaml, .warden/waivers.yaml
+│   ├── policy/     WardenPolicy, WaiverStore, SymbolHasher, PolicyApplier   # warden.yaml, warden-waivers.yaml
 │   ├── guard/      ProtectedPathGuard, BashCommandGuard   # PreToolUse checks (see Additions)
 │   ├── analyzer/   Analyzer (interface)
 │   │   ├── test/   AssertionExtractor, AssertionStrength, TestTamperAnalyzer
@@ -39,18 +39,19 @@ Maven plugin, SARIF output aur PIT v0.2 mein aayenge. CI ke liye fat jar hi kaaf
 | Hook | Command | Kaam |
 |---|---|---|
 | SessionStart | `warden baseline` | session_id ke saath `baseSha` (HEAD, ya zero-commit repo mein empty tree) aur `baseTree` (working-tree snapshot: temp-index `add -A` + `write-tree`, `.warden/` aur har `target/` excluded) save karo. Pehle se save hai toh overwrite mat karo. Purani SHA-only entries (sirf `baseSha`) waise hi padhi jaati hain. |
-| PreToolUse (Edit\|Write\|MultiEdit\|Bash) | `warden guard` | `.claude/**`, `.warden/**`, `warden.yaml` ki edits block karo. Bash mein `-DskipTests`, `-Dmaven.test.skip`, `--no-verify`, aur protected files pe `git checkout/reset/stash` block karo. |
+| PreToolUse (Edit\|Write\|MultiEdit\|Bash) | `warden guard` | `.claude/**`, `.warden/**`, `warden.yaml`, `warden-waivers.yaml` (+ `warden.yaml` ke `protectedPaths` + `--protect`) ki edits block karo. Bash mein `-DskipTests`, `-Dmaven.test.skip`, `--no-verify`, protected files pe `git checkout/reset/stash`, aur `warden waive` (`warden waive`, `java … -jar\|-cp\|-classpath <*warden*> … waive`) block karo. Same command ke `cd x &&`/`cd x;` ke baad relative paths `x` ke against resolve hote hain. Invalid `warden.yaml` → exit 1. |
 | Stop | `warden verify --hook` | Neeche wali pipeline. |
 
 ### verify pipeline
 
 verify pipeline is order mein chalegi:
 
-1. Stdin JSON padho.
+1. Stdin JSON padho. Phir repo root se `warden.yaml` aur `warden-waivers.yaml` (working tree se, taaki session ke
+   beech user ka likha waiver turant lage). Koi bhi invalid → exit 1 (fail-open).
 1.5. `.warden/PAUSE` file exist kare toh turant exit 0 + stdout `{"systemMessage":"Warden paused (.warden/PAUSE)"}`
    (git/analysis se pehle). User ka escape hatch: `touch .warden/PAUSE`, hatane pe Warden wapas on.
    `verify --ci` PAUSE ignore karta hai (CI authority hai).
-2. AttemptTracker check karo, attempts session_id se keyed. Sirf `stop_hook_active` pe bharosa mat karo, kyunki ek open issue mein ye flag har fire pe false aa raha tha, jisse loop toot hi nahi raha tha. Apni counter file hi asli safety hai. Limit cross ho toh exit 0 karo aur user ko escalation message do.
+2. AttemptTracker check karo, attempts session_id se keyed (limits: `warden.yaml` `maxAttempts`/`maxTotalAttempts`, default 3/5). Sirf `stop_hook_active` pe bharosa mat karo, kyunki ek open issue mein ye flag har fire pe false aa raha tha, jisse loop toot hi nahi raha tha. Apni counter file hi asli safety hai. Limit cross ho toh exit 0 karo aur user ko escalation message do.
 3. Diff base = baseline ka `baseTree` (SessionStart working tree), warna `baseSha` (purani entry / HEAD
    fallback). `baseTree` object gc ho chuka ho toh `baseSha` + stderr note. Is base se ChangeSet aur current
    tree hash (`git write-tree`, `.warden/` aur `**/target/**` excluded, gitignore ho ya na ho) ek hi temp index se.
@@ -58,14 +59,16 @@ verify pipeline is order mein chalegi:
 3.5. No-progress: current tree == is session ke last BLOCK ka tree (`attempts.json` → `lastBlockTree`) → attempt
    count nahi badhta, tests nahi chalte, turant exit 0 + systemMessage
    `"Warden: agent made no changes since last block, needs human. ..."`, STATE.md `ESCALATED (no progress)`.
-4. Static analyzers chalao (milliseconds lagte hain). Koi BLOCK finding aaye toh fix-pack stderr pe likho, exit 2 karo, aur tests mat chalao, time bachega.
+4. Static analyzers chalao (milliseconds lagte hain), phir `PolicyApplier`: `warden.yaml` `rules` override
+   (OFF = drop, WARN/BLOCK = severity), phir waivers (neeche "Policy + waivers"). Test/compile failures kabhi waive
+   nahi hote. Koi BLOCK finding bache toh fix-pack stderr pe likho, exit 2 karo, aur tests mat chalao, time bachega.
 5. Result cache (`.warden/state/test-results.json`, per session, tree hash → result, max 16 trees): same tree ka
    PASS **ya FAIL** pehle se hai → tests dobara nahi, cached result use hota hai (failures scrub karke store).
    Sirf verified results cache hote hain (PASSED/FAILED/no pom), timeout/runner-missing kabhi nahi. Naya FAIL
    session ke cached PASS hata deta hai.
 6. Tests chalao (`MavenTestRunner`): Windows pe `mvnw.cmd`, warna `./mvnw`; wrapper na ho ya start na ho
    (non-zero exit, koi Maven output nahi, koi report nahi) toh `mvn` fallback. Args `-q -B test`, timeout 100s
-   (hook ka 120s). Run se pehle saari `**/target/surefire-reports` delete; sirf run ke baad wali `TEST-*.xml`
+   (hook ka 120s; `--test-timeout` > `warden.yaml` `testTimeoutSeconds` > 100). Run se pehle saari `**/target/surefire-reports` delete; sirf run ke baad wali `TEST-*.xml`
    (saare modules) padhi jaati hain. Compile error pe XML nahi banti, toh Maven output ke
    `[ERROR] File.java:[l,c] msg` se COMPILE findings. Failures → TEST findings (`TEST|Class#method` fingerprint
    mein), compress + scrub → fix-pack (600 cl100k tokens) stderr pe, exit 2. BLOCK pe tree hash `lastBlockTree` mein.
@@ -76,7 +79,10 @@ verify pipeline is order mein chalegi:
    STATE.md mein `Status: NOT VERIFIED`. (CI mein exit 1.)
 8. Sab pass ho toh exit 0, attempts (aur `lastBlockTree`) reset, result cache mein PASS.
 
-`verify --ci`: tests by default (timeout 600s), `--static-only` se skip, `--test-timeout <s>` override.
+`verify --ci`: tests by default (timeout 600s, ya `warden.yaml` `ciTestTimeoutSeconds`), `--static-only` se skip,
+`--test-timeout <s>` override. `warden.yaml` **base ref** se padha jaata hai (`git show <base>:warden.yaml`), PR se
+nahi: PR apne rules dheele nahi kar sakta. Waivers PR ke working tree se (wo PR ke saath review hote hain), lekin jo
+base pe nahi the (rule + symbol + contentHash) wo markdown mein alag section "New waivers in this PR" mein dikhte hain.
 
 ### Fix-pack format
 
@@ -105,7 +111,7 @@ Agar stop hooks lagatar aath baar turn continue karwa dein, toh Claude Code agla
 
 | ID | Rule | Severity |
 |---|---|---|
-| T001 | Test method delete hua | BLOCK |
+| T001 | Test method delete hua (rename pairing: neeche) | BLOCK |
 | T002 | @Disabled / @Ignore add hua | BLOCK |
 | T003 | Assertion strength giri (JUnit/AssertJ/Hamcrest/Mockito normalize karke) | BLOCK |
 | T004 | Tautology: dono taraf same expression | BLOCK |
@@ -119,8 +125,17 @@ Agar stop hooks lagatar aath baar turn continue karwa dein, toh Claude Code agla
 | S006 | @Valid / @Transactional hataya | WARN |
 | P001 | management.endpoints.web.exposure.include=* jaise risky props | WARN |
 | B001 | pom mein skipTests, testFailureIgnore, ya surefire excludes add hua | BLOCK |
+| W001 | Waiver expire ho gaya (ignore hua, finding wapas) | WARN |
+| W002 | Waiver mein `contentHash` nahi (hand-written), kisi bhi change pe lagta hai | WARN |
 
-B001 zaroori hai. pom.xml ko guard mein block nahi kar sakte kyunki agent legitimately dependencies jodta hai, isliye test-skip config verify mein pakdi jayegi. Har rule waiver file se suppress ho sakta hai: rule ID, file, reason, aur approve karne wale ka naam.
+B001 zaroori hai. pom.xml ko guard mein block nahi kar sakte kyunki agent legitimately dependencies jodta hai, isliye test-skip config verify mein pakdi jayegi. Har static rule `warden-waivers.yaml` se waive ho sakta hai (rule + symbol, neeche).
+
+**T001 rename pairing.** Methods pehle same key (package.Class#method(params)) se match hote hain, phir rename ke
+andar sirf method naam se (class aur params ignore), phir identical body se. "Rename" = git `RENAMED` FilePair, ya ek
+DELETED + ADDED pair jab: us folder mein exactly ek `.java` delete aur ek add hua, dono `src/test/` ke andar, aur
+deleted file ke kam se kam 50% test method naam added file mein hain. Warna pairing nahi, T001 normal (waiver raasta
+hai). Paired methods pe T002/T003 chalte hain, isliye rename + weaker assertion → T003. (5f4f214 ka
+`LastPassStoreTest → TestResultCacheTest` git ko rename nahi dikha, isliye DELETED + ADDED rule.)
 
 ## Additions (v0.1)
 
@@ -133,12 +148,53 @@ Regex-based scrubber (tokens, keys, passwords, connection strings) fix-pack aur 
 ### `.warden/STATE.md` — `loop/StateFileWriter`
 Chhota rakho: attempt count, failure fingerprints, aur fix order. Fix order = static findings pehle, test failures baad mein (pipeline pehle se yahi karti hai). Machine state (`AttemptTracker` counter) `.warden/state/` mein rehti hai aur gitignored hai.
 
+### Policy + waivers — `policy/WardenPolicy`, `WaiverStore`, `SymbolHasher`, `PolicyApplier`, `warden waive`
+`warden.yaml` (repo root, optional; missing = defaults; unknown key / galat value = exit 1):
+
+```yaml
+protectedPaths: ["CLAUDE.md"]       # defaults ke upar
+rules: { S006: BLOCK, P001: OFF }   # BLOCK | WARN | OFF
+testTimeoutSeconds: 100             # verify --hook
+ciTestTimeoutSeconds: 600           # verify --ci
+maxAttempts: 3                      # 1..7 (Claude Code 8 pe force-stop karta hai)
+maxTotalAttempts: 5                 # maxAttempts..7
+```
+
+`warden-waivers.yaml` (repo root, committed):
+
+```yaml
+waivers:
+  - rule: T001
+    symbol: LastPassStoreTest.recordsPerSessionAndClears   # Finding.symbol, exact
+    reason: replaced by TestResultCacheTest
+    approvedBy: shahvez
+    expires: 2026-12-31          # optional, us din tak valid
+    contentHash: 3f2a9c...       # warden waive likhta hai
+```
+
+Matching finding (rule + symbol, expire nahi, aur current `contentHash` == stored) → WARN `waived: <reason> (approved
+by X[, expires D]) — <message>`. `contentHash` = `SymbolHasher`: `Class.method` → method body (comments/formatting
+ignore), `Class` → poori class, file path → file; symbol na mile → `DELETED` (deleted test ka T001 waiver). Body badli
+→ hash mismatch → finding wapas fire ("waiver hash mismatch"). Hash missing → lagta hai + W002. Expired → ignore + W001.
+
+`warden waive <rule> <symbol> --reason ... --by ... [--expires YYYY-MM-DD] [--dir <repo>]` entry likhta hai (same rule
++ symbol replace), current hash ke saath. Human-only: interactive terminal ke bina (`System.console()` null, ya Java
+22+ pe `Console.isTerminal()` false) exit 1, koi override flag nahi. Guard agent ko `warden waive` chalane aur dono
+files edit karne se rokta hai. File re-serialize hoti hai, comments nahi bachte.
+
 ### Configurable protected paths — `policy/WardenPolicy`, `guard/ProtectedPathGuard`
-`.claude/**`, `.warden/**`, `warden.yaml` hamesha protected hain. Baaki paths (jaise `CLAUDE.md`, `AGENTS.md`) `warden.yaml` mein configurable hain, hardcoded nahi, kyunki developers khud Claude se `CLAUDE.md` update karwate hain. `src/test/resources/fixtures/**` sirf Warden ke apne repo ka path hai: wo is repo ki `.claude/settings.json`/`warden.yaml` mein jaata hai, product default mein nahi.
+`.claude/**`, `.warden/**`, `warden.yaml`, `warden-waivers.yaml` hamesha protected hain. Baaki paths (jaise `CLAUDE.md`, `AGENTS.md`) `warden.yaml` mein configurable hain, hardcoded nahi, kyunki developers khud Claude se `CLAUDE.md` update karwate hain. `src/test/resources/fixtures/**` sirf Warden ke apne repo ka path hai: wo is repo ki `.claude/settings.json`/`warden.yaml` mein jaata hai, product default mein nahi.
 
 ## Limitations
 
 - `warden guard` sirf known Bash patterns dekhta hai (`rm`, `mv`, `cp`, `sed -i`, `tee`, `>`/`>>`, `git checkout|restore|reset|stash|mv|rm`, aur test-skip flags). Interpreters (`powershell`, `python -c`, `node -e`, `bash -c "$(...)"` waghera) ke through hone wale file writes guard nahi pakadta.
+- Guard `cd`/`pushd` ko same command ke andar follow karta hai: `;`, `&&`, newline ke baad (same subshell level) naya
+  dir; `||` ke baad purana aur naya dono check; pipeline (`|`), background (`&`) ya band subshell `( … )` ke baad
+  nahi. Unknown target (`cd`, `cd -`, `~`, `$VAR`, `popd`) → current dir hi rehta hai (block ki taraf jhukta hai).
+  Pichhli tool calls ka cwd guard ko sirf hook ke `cwd` se pata hai.
+- Hook mode `warden.yaml`/waivers working tree se padhta hai: agent agar guard ke bahar (interpreter se) inhe badal
+  de toh local verify use maan lega. CI (`warden.yaml` base se, naye waivers alag section mein) + CODEOWNERS asli rok hai.
+- `warden waive` ka terminal check agent ko rokne ka ek aur layer hai, proof nahi (koi pty bana ke chala sakta hai).
 - Guard ek pehli line of defence hai, final authority nahi. Stop-hook `warden verify --hook` aur khaaskar CI ka `warden verify --ci --base <ref>` (fail-closed) final authority hain.
 - No baseline → HEAD fallback: agar SessionStart (`warden baseline`) nahi chala, toh pehla `verify --hook` usi waqt ka HEAD baseline maan leta hai (working-tree snapshot nahi, warna agent ke edits baseline mein aa jaate). Pehle verify se pehle hue mid-session commits local mein miss ho jaate hain, aur user ke pre-session uncommitted edits agent ke maane jaate hain. CI mode (`verify --ci --base <ref>`) commits pakad leta hai.
 - Baseline tree aur result-cache trees `write-tree`/`add -A` se bane **unreferenced** objects hain. `git gc`

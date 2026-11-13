@@ -267,6 +267,29 @@ public final class FixPackRenderer {
         return SecretScrubber.scrub(sb.toString());
     }
 
+    /**
+     * CI markdown section listing waivers the change under review adds (present in the working tree, not at
+     * the base ref), so reviewers see every new exception explicitly. Empty string when there are none.
+     */
+    public static String newWaivers(List<io.github.itsshahvez.warden.policy.Waiver> added) {
+        if (added.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("\n### New waivers in this PR\n\n");
+        sb.append("| Rule | Symbol | Reason | Approved by | Expires | Content hash |\n");
+        sb.append("|---|---|---|---|---|---|\n");
+        for (io.github.itsshahvez.warden.policy.Waiver w : added) {
+            sb.append("| ").append(cell(w.rule()))
+                    .append(" | `").append(cell(w.symbol())).append('`')
+                    .append(" | ").append(cell(w.reason()))
+                    .append(" | ").append(cell(w.approvedBy()))
+                    .append(" | ").append(w.expires() == null ? "never" : w.expires().toString())
+                    .append(" | ").append(w.contentHash() == null ? "**none (applies to any change)**" : "`" + w.contentHash() + "`")
+                    .append(" |\n");
+        }
+        return SecretScrubber.scrub(sb.toString());
+    }
+
     private static String markdown(Verdict verdict, String baseSha, String status, String testLine) {
         StringBuilder sb = new StringBuilder();
         sb.append("## Warden: ").append(status != null ? status : verdict.hasBlocking() ? "BLOCK" : "PASS").append("\n\n");
