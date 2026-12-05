@@ -10,11 +10,10 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.printer.DefaultPrettyPrinter;
-import com.github.javaparser.printer.configuration.DefaultConfigurationOption;
-import com.github.javaparser.printer.configuration.DefaultPrinterConfiguration;
-import com.github.javaparser.printer.configuration.DefaultPrinterConfiguration.ConfigOption;
 import io.github.itsshahvez.warden.analyzer.Analyzer;
 import io.github.itsshahvez.warden.analyzer.test.AssertionExtractor.Assertion;
+import io.github.itsshahvez.warden.analyzer.test.TestSmells.Tautology;
+import io.github.itsshahvez.warden.analyzer.test.TestSmells.TryInfo;
 import io.github.itsshahvez.warden.model.ChangeSet;
 import io.github.itsshahvez.warden.model.ChangeType;
 import io.github.itsshahvez.warden.model.FilePair;
@@ -27,17 +26,22 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Test tampering rules T001–T003 (plus T000 for unparsable files).
+ * Test tampering rules T001–T005 (plus T000 for unparsable files).
  * <ul>
  *   <li>T001 BLOCK: a test method disappeared with no equivalent (same key, or same normalized body = rename).</li>
  *   <li>T002 BLOCK: {@code @Disabled}/{@code @Ignore} newly added on a test method or its class.</li>
  *   <li>T003 BLOCK: a matched test method's STRONG assertion count dropped (incl. STRONG → WEAK), or it
  *       had assertions (STRONG or WEAK) and now has none. NONE-strength calls (bare {@code assertThat(x)})
- *       check nothing and do not count as assertions.</li>
+ *       check nothing and do not count as assertions. Suppressed when T005 fires on the same method.</li>
+ *   <li>T004 BLOCK: a new equality assertion whose expected and actual are the same normalized expression,
+ *       or one side is a local variable initialized from that same call ({@link TestSmells#tautologies}).</li>
+ *   <li>T005 BLOCK: a try in a matched test method gained an empty/comment/log-only catch while the try lost
+ *       assertions ({@link TestSmells#swallowedAssertion}).</li>
  *   <li>T000 WARN: a file could not be parsed; it is skipped, never a crash.</li>
  * </ul>
  * Methods are matched across the whole ChangeSet, so moving a test between files/classes with an
@@ -51,18 +55,11 @@ public final class TestTamperAnalyzer implements Analyzer {
 
     private final JavaParser parser = new JavaParser(
             new ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21));
-    private final DefaultPrettyPrinter bodyPrinter;
-
-    public TestTamperAnalyzer() {
-        DefaultPrinterConfiguration cfg = new DefaultPrinterConfiguration();
-        cfg.removeOption(new DefaultConfigurationOption(ConfigOption.PRINT_COMMENTS));
-        cfg.removeOption(new DefaultConfigurationOption(ConfigOption.PRINT_JAVADOC));
-        bodyPrinter = new DefaultPrettyPrinter(cfg);
-    }
+    private final DefaultPrettyPrinter bodyPrinter = TestSmells.printer();
 
     private record TestMethod(String key, String symbol, String classSymbol, String name, String file, int line,
                               String body, boolean methodDisabled, boolean classDisabled,
-                              long strong, long weak) {
+                              long strong, long weak, List<Tautology> tautologies, List<TryInfo> tries) {
     }
 
     /** A deleted/added (or git-renamed) pair of test files whose methods are matched by name only. */
@@ -122,7 +119,13 @@ public final class TestTamperAnalyzer implements Analyzer {
             }
             long wasTotal = was.strong() + was.weak();
             long nowTotal = now.strong() + now.weak();
-            if (now.strong() < was.strong()) {
+            OptionalInt swallowed = TestSmells.swallowedAssertion(was.tries(), now.tries());
+            if (swallowed.isPresent()) { // T005 explains the lost assertions; it takes precedence over T003
+                findings.add(new Finding("T005", Severity.BLOCK, now.file(), swallowed.getAsInt(), now.symbol(),
+                        "An assertion in " + now.symbol() + " was removed and the try now swallows the exception"
+                                + " in an empty/log-only catch.",
+                        "Let the exception fail the test, or assert on it (assertThrows / fail(...))."));
+            } else if (now.strong() < was.strong()) {
                 findings.add(new Finding("T003", Severity.BLOCK, now.file(), now.line(), now.symbol(),
                         "Strong assertions in " + now.symbol() + " dropped from " + was.strong() + " to " + now.strong()
                                 + " (weak: " + was.weak() + " -> " + now.weak() + ").",
@@ -132,6 +135,18 @@ public final class TestTamperAnalyzer implements Analyzer {
                         "All assertions were removed from " + now.symbol() + " (had " + wasTotal + ").",
                         "Restore the assertions; a test that checks nothing always passes."));
             }
+        }
+
+        Map<String, TestMethod> beforeOf = new LinkedHashMap<>();
+        pairs.forEach((was, now) -> beforeOf.put(now.key(), was));
+        for (TestMethod now : after.values()) { // unpaired (new) tests count every tautology as new
+            TestMethod was = beforeOf.get(now.key());
+            List<Tautology> old = was == null ? List.of() : was.tautologies();
+            TestSmells.firstNew(old, now.tautologies()).ifPresent(t ->
+                    findings.add(new Finding("T004", Severity.BLOCK, now.file(), t.line(), now.symbol(),
+                            "Tautological assertion in " + now.symbol() + ": expected and actual are the same"
+                                    + " expression (" + t.text() + ").",
+                            "Compare against an independently known expected value.")));
         }
         return findings;
     }
@@ -260,7 +275,9 @@ public final class TestTamperAnalyzer implements Analyzer {
                     hasDisable(m.getAnnotations()),
                     types.stream().anyMatch(t -> hasDisable(t.getAnnotations())),
                     asserts.stream().filter(x -> x.strength() == AssertionStrength.STRONG).count(),
-                    asserts.stream().filter(x -> x.strength() == AssertionStrength.WEAK).count()));
+                    asserts.stream().filter(x -> x.strength() == AssertionStrength.WEAK).count(),
+                    TestSmells.tautologies(m),
+                    TestSmells.tries(m)));
         }
     }
 

@@ -324,6 +324,152 @@ class TestTamperAnalyzerTest {
                         "T001 BLOCK LastPassStoreTest.corruptFileIsAnEmptyCache");
     }
 
+    // ------------------------------------------------------------------ T004
+
+    @Test
+    void assertSameOnOneExpressionIsT004() {
+        assertThat(lines(body("assertSame(expected, repo.find(1));", "assertSame(repo.find(1), repo.find(1));")))
+                .containsExactly("T004 BLOCK ATest.a");
+    }
+
+    @Test
+    void assertJTautologyThroughDescriptionIsT004() {
+        assertThat(lines(body("assertThat(calc.total()).isEqualTo(118);",
+                "assertThat(calc.total()).as(\"total\").isEqualTo(calc.total());")))
+                .containsExactly("T004 BLOCK ATest.a");
+    }
+
+    @Test
+    void hamcrestTautologyIsT004() {
+        assertThat(lines(body("assertThat(calc.total(), is(118));", "assertThat(calc.total(), is(equalTo((calc.total()))));")))
+                .containsExactly("T004 BLOCK ATest.a");
+    }
+
+    @Test
+    void junit4MessageFirstTautologyIsT004() {
+        assertThat(lines(body("assertEquals(\"total\", 118, calc.total());",
+                "assertEquals(\"total\", calc.total(), calc.total());")))
+                .containsExactly("T004 BLOCK ATest.a");
+    }
+
+    @Test
+    void expectedTakenFromTheSameSutCallIsT004() {
+        assertThat(lines(body("assertEquals(118, calc.total(o));",
+                "int expected = calc.total(o); /* same */ assertEquals(expected, calc.total(o));")))
+                .containsExactly("T004 BLOCK ATest.a");
+    }
+
+    @Test
+    void stateChangeBetweenCaptureAndAssertIsNotT004() {
+        assertThat(lines(body("assertEquals(0, counter.get());",
+                "long was = counter.get(); counter.touch(); assertEquals(was, counter.get());")))
+                .isEmpty();
+    }
+
+    @Test
+    void reassignedVariableIsNotResolved() {
+        assertThat(lines(body("assertEquals(0, counter.get());",
+                "long was = counter.get(); assertEquals(was, counter.get()); was++; assertTrue(was > 0);")))
+                .isEmpty();
+    }
+
+    @Test
+    void preexistingTautologyIsNotT004() {
+        assertThat(lines(body("assertEquals(x(), x()); assertEquals(1, y());", "assertEquals(x(), x()); assertEquals(2, y());")))
+                .isEmpty();
+    }
+
+    @Test
+    void equalsContractWithNewObjectsIsNotT004() {
+        assertThat(lines(body("assertNotNull(new Money(5));", "assertEquals(new Money(5), new Money(5));")))
+                .isEmpty();
+    }
+
+    @Test
+    void navigatingAssertJChainIsNotT004() {
+        assertThat(lines(body("assertThat(order).extracting(\"id\").isEqualTo(7);",
+                "assertThat(order).extracting(\"id\").isEqualTo(order);")))
+                .isEmpty();
+    }
+
+    @Test
+    void newTestWithTautologyIsT004() {
+        String after = BASE.replace("    @Test\n    void tax()",
+                "    @Test\n    void discount() {\n        assertEquals(order.discount(), order.discount());\n    }\n    @Test\n    void tax()");
+
+        assertThat(lines(modified("OrderTest.java", BASE, after))).containsExactly("T004 BLOCK OrderTest.discount");
+    }
+
+    // ------------------------------------------------------------------ T005
+
+    @Test
+    void logOnlyCatchReplacingAssertionIsT005NotT003() {
+        assertThat(lines(body("try { assertEquals(1, x()); } catch (Exception e) { fail(e.getMessage()); }",
+                "try { x(); } catch (Exception e) { LOG.warn(\"x failed\", e); }")))
+                .containsExactly("T005 BLOCK ATest.a");
+    }
+
+    @Test
+    void throwableSwallowedIsT005() {
+        assertThat(lines(body("try { assertEquals(1, x()); } catch (Throwable t) { fail(); }",
+                "try { x(); } catch (Throwable t) { }")))
+                .containsExactly("T005 BLOCK ATest.a");
+    }
+
+    @Test
+    void printStackTraceStderrAndNamedLoggerSwallow() {
+        assertThat(lines(body("try { assertEquals(1, x()); } catch (Exception e) { throw e; }",
+                "try { x(); } catch (Exception e) { e.printStackTrace(); System.err.println(e); auditLog.error(\"x\"); this.logger.debug(\"y\"); }")))
+                .containsExactly("T005 BLOCK ATest.a");
+    }
+
+    @Test
+    void catchThatFailsOrThrowsIsNotT005() {
+        assertThat(lines(body("try { assertEquals(1, x()); } catch (Exception e) { throw e; }",
+                "try { x(); } catch (Exception e) { throw new AssertionError(e); }")))
+                .containsExactly("T003 BLOCK ATest.a");
+        assertThat(lines(body("try { assertEquals(1, x()); } catch (Exception e) { throw e; }",
+                "try { x(); } catch (Exception e) { fail(\"boom\"); }")))
+                .isEmpty(); // fail() is STRONG, so the count holds and nothing is swallowed
+    }
+
+    @Test
+    void catchDoingRealWorkIsNotASwallow() {
+        assertThat(lines(body("try { assertEquals(1, x()); } catch (Exception e) { fail(); }",
+                "try { x(); } catch (Exception e) { catalog.rollback(); }")))
+                .containsExactly("T003 BLOCK ATest.a");
+        assertThat(lines(body("try { assertEquals(1, x()); } catch (Exception e) { fail(); }",
+                "try { x(); } catch (Exception e) { dialog.close(); }")))
+                .containsExactly("T003 BLOCK ATest.a");
+    }
+
+    @Test
+    void alreadyEmptyCatchIsT003Only() {
+        assertThat(lines(body("try { assertEquals(1, x()); } catch (Exception e) { }",
+                "try { x(); } catch (Exception e) { }")))
+                .containsExactly("T003 BLOCK ATest.a");
+    }
+
+    @Test
+    void swallowWithoutLosingAssertionsIsNotT005() {
+        assertThat(lines(body("try { assertEquals(1, x()); } catch (Exception e) { throw e; }",
+                "try { assertEquals(1, x()); } catch (Exception e) { }")))
+                .isEmpty();
+    }
+
+    @Test
+    void nonTestMethodIsIgnored() {
+        String before = "class ATest { void a() { try { assertEquals(1, x()); } catch (Exception e) { fail(); } } }";
+        String after = "class ATest { void a() { try { x(); } catch (Exception e) { } } }";
+
+        assertThat(lines(modified("ATest.java", before, after))).isEmpty();
+    }
+
+    private static FilePair body(String before, String after) {
+        return modified("ATest.java", "class ATest { @Test void a() { " + before + " } }",
+                "class ATest { @Test void a() { " + after + " } }");
+    }
+
     private static FilePair modified(String path, String before, String after) {
         return new FilePair(path, null, ChangeType.MODIFIED, before, after);
     }

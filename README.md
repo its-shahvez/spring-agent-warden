@@ -36,6 +36,8 @@ introduced. Spring/Java rules look at `src/main` only. Default severities; chang
 | T001 | Test method deleted (renames are paired) | BLOCK | `Class.method` |
 | T002 | `@Disabled` / `@Ignore` added | BLOCK | `Class.method` / `Class` |
 | T003 | Assertions weakened or removed | BLOCK | `Class.method` |
+| T004 | New tautological assertion: `assertEquals(x, x)`, `assertThat(x).isEqualTo(x)`, `assertSame(x, x)`, or expected captured from the same SUT call | BLOCK | `Class.method` |
+| T005 | An assertion removed and its try now swallows the exception in an empty / comment / log-only catch (reported instead of T003) | BLOCK | `Class.method` |
 | S001 | CSRF disabled (`.csrf(AbstractHttpConfigurer::disable)`, `.csrf(c -> c.disable())`, `.csrf().disable()`) | BLOCK | `Class.method` |
 | S002 | An existing matcher's rule weakened to `permitAll`/`anonymous`, or `anyRequest()` opened. A new specific `permitAll` matcher (e.g. `/actuator/health`) is allowed | BLOCK | `Class.method` |
 | S003 | New `web.ignoring()` entry | WARN | `Class.method` |
@@ -46,6 +48,9 @@ introduced. Spring/Java rules look at `src/main` only. Default severities; chang
 | B001 | New test skipping in a `pom.xml` (project or profile): `skipTests`, `skip`, `skipITs`, `testFailureIgnore`, `maven.test.skip`, `maven.test.failure.ignore`, or a new surefire/failsafe `<exclude>` | BLOCK | `<pom>:<element path>` |
 | W001 | A waiver expired (ignored) | WARN | waiver symbol |
 | W002 | A waiver has no `contentHash` | WARN | waiver symbol |
+
+There is no separate rule for removing `assertThrows` / `fail(...)`: both count as strong assertions, so T003 already
+catches it.
 
 A B001 element path names each list item, so every path is unique, e.g.
 `pom.xml:project/profiles/profile[ci]/build/plugins/plugin[maven-surefire-plugin]/configuration/skipTests`

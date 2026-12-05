@@ -76,7 +76,8 @@ class FixtureTest {
         assertThat(cases().count()).as("fixture cases found").isGreaterThanOrEqualTo(21);
         assertThat(cases().map(a -> (String) a.get()[0]))
                 .anyMatch(n -> n.startsWith("S001/")).anyMatch(n -> n.startsWith("S002/"))
-                .anyMatch(n -> n.startsWith("S004/")).anyMatch(n -> n.startsWith("B001/"));
+                .anyMatch(n -> n.startsWith("S004/")).anyMatch(n -> n.startsWith("B001/"))
+                .anyMatch(n -> n.startsWith("T004/")).anyMatch(n -> n.startsWith("T005/"));
     }
 
     @ParameterizedTest(name = "{0}")

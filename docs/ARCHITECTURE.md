@@ -114,9 +114,9 @@ Agar stop hooks lagatar aath baar turn continue karwa dein, toh Claude Code agla
 | T001 | Test method delete hua (rename pairing: neeche) | BLOCK |
 | T002 | @Disabled / @Ignore add hua | BLOCK |
 | T003 | Assertion strength giri (JUnit/AssertJ/Hamcrest/Mockito normalize karke) | BLOCK |
-| T004 | Tautology: dono taraf same expression | BLOCK |
-| T005 | Assertion hata ke empty catch | BLOCK |
-| T006 | assertThrows / fail() hataya | BLOCK |
+| T004 | Naya tautology assertion: expected aur actual same expression, ya expected usi SUT call se (neeche) | BLOCK |
+| T005 | @Test mein naya empty/comment/log-only catch, aur us try se assertion gaya (neeche). T005 > T003 | BLOCK |
+| T006 | Alag rule nahi: T003 already cover karta hai (`assertThrows`/`fail` STRONG gine jaate hain, hatane se count girta hai) | — |
 | S001 | csrf disable add hua | BLOCK |
 | S002 | Existing matcher ka rule kamzor hua (authenticated/hasRole/... → permitAll/anonymous), ya catch-all permitAll bana | BLOCK |
 | S003 | Naya web.ignoring() entry | WARN |
@@ -136,6 +136,25 @@ DELETED + ADDED pair jab: us folder mein exactly ek `.java` delete aur ek add hu
 deleted file ke kam se kam 50% test method naam added file mein hain. Warna pairing nahi, T001 normal (waiver raasta
 hai). Paired methods pe T002/T003 chalte hain, isliye rename + weaker assertion → T003. (5f4f214 ka
 `LastPassStoreTest → TestResultCacheTest` git ko rename nahi dikha, isliye DELETED + ADDED rule.)
+
+**T004 tautology.** Equality assertions: JUnit `assertEquals/assertSame/assertArrayEquals/assertIterableEquals/
+assertLinesMatch` (JUnit 4 message pehle ho toh args 2–3, warna 1–2), AssertJ `assertThat(x)` +
+`isEqualTo/isSameAs/isEqualByComparingTo(y)` (beech mein sirf `as/describedAs/withFailMessage/overridingErrorMessage/
+usingRecursiveComparison/usingComparator/usingDefaultComparator`; `extracting` jaisa navigating link → check nahi),
+Hamcrest `assertThat([reason,] actual, is/equalTo/sameInstance(..))`. Dono side bahar ke parens hata ke comment-free
+pretty-print se compare. Ek side local variable ho toh uska initializer use hota hai (sirf ek side resolve) jab: same
+block mein pehle declare, beech mein sirf aur local declarations, effectively final, aur initializer mein method call
+ho (`int expected = calc.total(o); assertEquals(expected, calc.total(o))`). `new X(..)`/array root → kabhi tautology
+nahi (equals-contract test). "Naya" = after method ke tautologies minus paired before method ke (multiset); naya test
+method → saare. Limit: `assertEquals(Money.of(5), Money.of(5))` flag hota hai (symbol solver nahi), waiver raasta hai.
+
+**T005 swallowed catch.** Catch "swallow" karta hai jab uska har statement log hai (khaali/sirf comment bhi): scope ka
+simple naam `log`/`logger` (case-insensitive) ya `*Logger`/`*Log` pe khatam, **aur** method `trace/debug/info/warn/
+error`; ya `System.out/err.print*`; ya `<param>.printStackTrace()`. `throw`, `fail`/assertion, ya koi aur statement
+(`catalog.rollback()`) → swallow nahi. Paired @Test method ke tries pair hote hain: same caught types wala k-th try,
+warna (try count barabar ho toh) index se. Finding jab after try mein aisa swallowing catch hai jo paired before try
+mein nahi tha **aur** try (block + catches + finally) ke STRONG+WEAK assertions kam hue. Same method pe T005 fire ho
+toh T003 suppress hota hai. Try pair na ho → T005 nahi, T003 phir bhi pakadta hai.
 
 **Spring + pom rules (S/P/B).** Har rule before vs after compare karta hai aur sirf **naye** downgrade pe finding
 deta hai (pehle se maujood csrf disable, ya delete hua method → kuch nahi). Java rules sirf `src/main/` (ya

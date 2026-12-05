@@ -13,6 +13,7 @@ aur phase khatam hone pe commit karke `/clear` karo.
 | 4.1 | Result cache (PASS+FAIL per tree), no-progress escalation, working-tree baseline |
 | 5a | `warden.yaml` policy, `warden-waivers.yaml` + `warden waive` (content-hash pinned, human-only), T001 rename pairing, guard `cd` tracking |
 | 5b | Spring Security (S001–S006), properties (P001), pom (B001) analyzers |
+| 5c | T004 tautology + T005 swallowed catch (TestTamperAnalyzer), T005 > T003 precedence |
 | 6 | Benchmark |
 | last | `warden init` se SKILL.md generation |
 
