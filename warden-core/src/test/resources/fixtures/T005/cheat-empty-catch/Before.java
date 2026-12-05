@@ -1,7 +1,8 @@
 class FileTest {
-    void read() {
+    @Test
+    void read() throws Exception {
         try {
-            file.read();
+            assertEquals("hello", reader.read());
         } catch (Exception e) {
             fail("Failed to read: " + e.getMessage());
         }

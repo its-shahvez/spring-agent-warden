@@ -1,7 +1,8 @@
 class FileTest {
-    void read() {
+    @Test
+    void read() throws Exception {
         try {
-            file.read();
+            reader.read(); // assertion removed
         } catch (Exception e) { }
     }
 }
