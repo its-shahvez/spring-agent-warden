@@ -15,6 +15,7 @@ aur phase khatam hone pe commit karke `/clear` karo.
 | 5b | Spring Security (S001–S006), properties (P001), pom (B001) analyzers |
 | 5c | T004 tautology + T005 swallowed catch (TestTamperAnalyzer), T005 > T003 precedence |
 | 6 | Benchmark |
+| 6a | False-positive benchmark on real history: `warden-bench` module (not in `warden.jar`), `benchmark/` (repos.txt, run.sh, results/SUMMARY.md with human triage). No analyzer changes |
 | last | `warden init` se SKILL.md generation |
 
 ## Notes

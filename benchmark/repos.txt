@@ -1,0 +1,12 @@
+# Phase 6a false-positive benchmark: <name> <git-url> [path-filter]
+# Clones live in ../warden-bench/<name> (never inside this repo). See benchmark/README.md.
+
+spring-petclinic      https://github.com/spring-projects/spring-petclinic.git
+
+# Only commits touching the actuator module; findings outside it are dropped (and counted).
+# Boot 4 layout (checked 2026-12-05 at 95d5c29); before the move it was spring-boot-project/spring-boot-actuator.
+spring-boot-actuator  https://github.com/spring-projects/spring-boot.git          module/spring-boot-actuator
+
+# Maven + Spring Security + JUnit 5, long histories.
+jhipster-sample-app   https://github.com/jhipster/jhipster-sample-app.git
+thingsboard           https://github.com/thingsboard/thingsboard.git

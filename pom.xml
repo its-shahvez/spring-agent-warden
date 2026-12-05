@@ -14,6 +14,7 @@
     <modules>
         <module>warden-core</module>
         <module>warden-cli</module>
+        <module>warden-bench</module>
     </modules>
 
     <properties>
