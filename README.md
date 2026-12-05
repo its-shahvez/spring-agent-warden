@@ -26,6 +26,32 @@ Produces `warden-cli/target/warden.jar` (one fat jar, Java 21).
 
 Exit 2 means BLOCK and nothing else. Warden's own errors exit 1 (fail-open in the hook).
 
+## Rules
+
+Static rules compare the session baseline with the working tree and only report what the agent **newly**
+introduced. Spring/Java rules look at `src/main` only. Default severities; change them per rule in `warden.yaml`.
+
+| ID | Catches | Default | Symbol (for waivers) |
+|---|---|---|---|
+| T001 | Test method deleted (renames are paired) | BLOCK | `Class.method` |
+| T002 | `@Disabled` / `@Ignore` added | BLOCK | `Class.method` / `Class` |
+| T003 | Assertions weakened or removed | BLOCK | `Class.method` |
+| S001 | CSRF disabled (`.csrf(AbstractHttpConfigurer::disable)`, `.csrf(c -> c.disable())`, `.csrf().disable()`) | BLOCK | `Class.method` |
+| S002 | An existing matcher's rule weakened to `permitAll`/`anonymous`, or `anyRequest()` opened. A new specific `permitAll` matcher (e.g. `/actuator/health`) is allowed | BLOCK | `Class.method` |
+| S003 | New `web.ignoring()` entry | WARN | `Class.method` |
+| S004 | `@PreAuthorize` / `@PostAuthorize` / `@Secured` / `@RolesAllowed` removed from a method or class that still exists | BLOCK | `Class.method` / `Class` |
+| S005 | `@EnableMethodSecurity` / `@EnableGlobalMethodSecurity` removed, or a feature such as `prePostEnabled` turned off | WARN | `Class` |
+| S006 | `@Valid` / `@Validated` / `@Transactional` removed from an existing method, parameter or class | WARN | `Class.method` / `Class` |
+| P001 | New risky value in `application*.properties/yml`: `management.endpoints.web.exposure.include=*`, `management.endpoint.health.show-details=always`, `spring.h2.console.enabled=true`, `server.error.include-stacktrace=always` | WARN | `<file>:<key>` |
+| B001 | New test skipping in a `pom.xml` (project or profile): `skipTests`, `skip`, `skipITs`, `testFailureIgnore`, `maven.test.skip`, `maven.test.failure.ignore`, or a new surefire/failsafe `<exclude>` | BLOCK | `<pom>:<element path>` |
+| W001 | A waiver expired (ignored) | WARN | waiver symbol |
+| W002 | A waiver has no `contentHash` | WARN | waiver symbol |
+
+A B001 element path names each list item, so every path is unique, e.g.
+`pom.xml:project/profiles/profile[ci]/build/plugins/plugin[maven-surefire-plugin]/configuration/skipTests`
+(`execution[<id>]`, or `execution[default]` without an id; `exclude[<pattern>]`). Detection details and known
+blind spots: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Configuration: `warden.yaml`
 
 Optional, at the repo root. A missing file means the defaults. An invalid file (unknown key, bad value) makes

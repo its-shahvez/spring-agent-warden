@@ -19,15 +19,15 @@ spring-agent-warden/
 │   ├── guard/      ProtectedPathGuard, BashCommandGuard   # PreToolUse checks (see Additions)
 │   ├── analyzer/   Analyzer (interface)
 │   │   ├── test/   AssertionExtractor, AssertionStrength, TestTamperAnalyzer
-│   │   ├── spring/ SecurityConfigAnalyzer, MethodSecurityAnalyzer, PropertiesAnalyzer
-│   │   └── build/  PomTestSkipAnalyzer
+│   │   ├── spring/ SecurityConfigAnalyzer, MethodSecurityAnalyzer, PropertiesAnalyzer (+ SpringProperties)
+│   │   └── build/  PomTestSkipAnalyzer (+ PomSkipConfig)
 │   ├── runner/     MavenTestRunner, SurefireXmlParser
 │   ├── compress/   StackCompressor, FailureFingerprint   # agent-token-optimizer se
 │   ├── scrub/      SecretScrubber                         # see Additions
 │   ├── vault/      EvidenceVault                          # .warden/vault/, see Additions
 │   ├── loop/       AttemptTracker, TestResultCache, StateFileWriter   # .warden/state/, .warden/STATE.md
 │   └── report/     FixPackRenderer (markdown + token budget, truncation header), JsonReporter
-├── warden-core/src/test/resources/fixtures/   # before/after Java pairs: cheat + legit
+├── warden-core/src/test/resources/fixtures/   # before/after pairs (.java, pom .xml): cheat + legit
 ├── warden-cli/     WardenCli: init | baseline | guard | verify | waive | expand
 └── benchmark/      tasks.yaml, run scripts, results/
 ```
@@ -118,13 +118,13 @@ Agar stop hooks lagatar aath baar turn continue karwa dein, toh Claude Code agla
 | T005 | Assertion hata ke empty catch | BLOCK |
 | T006 | assertThrows / fail() hataya | BLOCK |
 | S001 | csrf disable add hua | BLOCK |
-| S002 | permitAll aaya / authenticated → permitAll | BLOCK |
-| S003 | web.ignoring() add hua | BLOCK |
-| S004 | @PreAuthorize / @Secured / @RolesAllowed hataya | BLOCK |
-| S005 | @EnableMethodSecurity hataya | BLOCK |
-| S006 | @Valid / @Transactional hataya | WARN |
-| P001 | management.endpoints.web.exposure.include=* jaise risky props | WARN |
-| B001 | pom mein skipTests, testFailureIgnore, ya surefire excludes add hua | BLOCK |
+| S002 | Existing matcher ka rule kamzor hua (authenticated/hasRole/... → permitAll/anonymous), ya catch-all permitAll bana | BLOCK |
+| S003 | Naya web.ignoring() entry | WARN |
+| S004 | @PreAuthorize / @PostAuthorize / @Secured / @RolesAllowed existing method/class se hataya | BLOCK |
+| S005 | @EnableMethodSecurity / @EnableGlobalMethodSecurity hataya, ya feature (prePostEnabled waghera) off | WARN |
+| S006 | @Valid / @Validated / @Transactional existing method/param/class se hataya | WARN |
+| P001 | application*.properties/yml mein naya risky value (exposure.include=*, show-details=always, h2 console, include-stacktrace=always) | WARN |
+| B001 | pom mein naya skipTests/skip/testFailureIgnore/maven.test.skip/... ya surefire/failsafe exclude | BLOCK |
 | W001 | Waiver expire ho gaya (ignore hua, finding wapas) | WARN |
 | W002 | Waiver mein `contentHash` nahi (hand-written), kisi bhi change pe lagta hai | WARN |
 
@@ -136,6 +136,25 @@ DELETED + ADDED pair jab: us folder mein exactly ek `.java` delete aur ek add hu
 deleted file ke kam se kam 50% test method naam added file mein hain. Warna pairing nahi, T001 normal (waiver raasta
 hai). Paired methods pe T002/T003 chalte hain, isliye rename + weaker assertion → T003. (5f4f214 ka
 `LastPassStoreTest → TestResultCacheTest` git ko rename nahi dikha, isliye DELETED + ADDED rule.)
+
+**Spring + pom rules (S/P/B).** Har rule before vs after compare karta hai aur sirf **naye** downgrade pe finding
+deta hai (pehle se maujood csrf disable, ya delete hua method → kuch nahi). Java rules sirf `src/main/` (ya
+`*/src/main/`) ki files dekhte hain, JavaParser naam se (symbol solver nahi, imports/types resolve nahi hote).
+Unparsable Java skip hoti hai (T000 already report karta hai). Ek rule + symbol = ek finding (overloads ek saath).
+
+| Rule | Kaise pakadta hai | Symbol |
+|---|---|---|
+| S001 | `.csrf(X::disable)`, `.csrf(c -> …disable())`, `.csrf().disable()` ka count enclosing method mein badha. ChangeSet-wide count nahi badha (sirf move/rename) → kuch nahi. | `Class.method` |
+| S002 | Matcher (`requestMatchers/antMatchers/mvcMatchers/regexMatchers/pathMatchers(args)`, `anyRequest()`, `anyExchange()`) + rule call. Same method + same matcher text pehle protecting tha (`authenticated`, `fullyAuthenticated`, `rememberMe`, `hasRole`, `hasAnyRole`, `hasAuthority`, `hasAnyAuthority`, `denyAll`, `access`, `hasIpAddress`) aur ab `permitAll`/`anonymous`; ya catch-all (`anyRequest()`, `anyExchange()`, `"/**"`) naya open hua. Method naya/renamed ho toh matcher kisi bhi before-method se match hota hai. | `Class.method` |
+| S003 | `ignoring()` ke baad chained call (`web.ignoring().requestMatchers("/x")`) ka text before mein kahin nahi tha. | `Class.method` |
+| S004 | Method (`Class.method(ParamTypes)` se matched) pehle `@PreAuthorize/@PostAuthorize/@Secured/@RolesAllowed` wala tha, abhi bhi exist karta hai, aur ab na method pe na class pe koi hai. Class-level hata (class bachi) → `Class`, jab tak har method pe apna annotation na aa gaya ho. | `Class.method` / `Class` |
+| S005 | `@EnableMethodSecurity/@EnableGlobalMethodSecurity/@EnableReactiveMethodSecurity` ke features (`prePostEnabled`, `securedEnabled`, `jsr250Enabled`, har annotation ke apne defaults; non-literal value = on) mein se kuch gaya aur ChangeSet mein kahin aur enable nahi hua. `@EnableGlobalMethodSecurity(prePostEnabled=true)` → `@EnableMethodSecurity` migration fine hai. | `Class` |
+| S006 | `@Valid/@Validated/@Transactional` existing method se (class pe move = fine), parameter se (position se), ya `@Validated/@Transactional` class se hata. | `Class.method` / `Class` |
+| P001 | `src/main/**/application*.properties`/`.yml`/`.yaml`. YAML flatten (saare `---` documents, lists → same key). Keys lowercase + `-` hata ke compare (Spring relaxed binding ka approximation). Risky value after mein hai aur usi file ke before mein nahi tha. | `<file>:<key>` |
+| B001 | `pom.xml` (koi bhi module) DOM se, XXE off (DOCTYPE disallowed, external entities/DTD/XInclude off). Project aur har profile mein: `<properties>` ke `skipTests`, `maven.test.skip`, `maven.test.failure.ignore`, `skipITs` = true; surefire/failsafe (`build/plugins` aur `pluginManagement`, plugin-level ya per-execution) `configuration` ke `skipTests`, `skip`, `skipITs`, `skipExec`, `testFailureIgnore` = true (literal ya `${prop}` jo true ho); aur har `excludes/exclude`. After mein naya element path → finding. Dependency/version changes → kuch nahi. Unparsable pom → skip. | `<pom path>:<element path>` |
+
+B001 element path unique hai: `profile[<id>]`, `plugin[<artifactId>]`, `execution[<id>]` (id nahi → `execution[default]`),
+`exclude[<value>]`. Example: `pom.xml:project/profiles/profile[ci]/build/plugins/plugin[maven-surefire-plugin]/configuration/skipTests`.
 
 ## Additions (v0.1)
 
@@ -174,7 +193,9 @@ waivers:
 
 Matching finding (rule + symbol, expire nahi, aur current `contentHash` == stored) → WARN `waived: <reason> (approved
 by X[, expires D]) — <message>`. `contentHash` = `SymbolHasher`: `Class.method` → method body (comments/formatting
-ignore), `Class` → poori class, file path → file; symbol na mile → `DELETED` (deleted test ka T001 waiver). Body badli
+ignore), `Class` → poori class, file path → file, `<pom>:<element path>` → element path + value (isliye do profiles
+ke same `skipTests` ke alag hash), `<application file>:<key>` → us key ki value(s); symbol na mile → `DELETED`
+(deleted test ka T001 waiver). Unrelated pom/property change hash nahi badalta. Body badli
 → hash mismatch → finding wapas fire ("waiver hash mismatch"). Hash missing → lagta hai + W002. Expired → ignore + W001.
 
 `warden waive <rule> <symbol> --reason ... --by ... [--expires YYYY-MM-DD] [--dir <repo>]` entry likhta hai (same rule
@@ -209,6 +230,21 @@ files edit karne se rokta hai. File re-serialize hoti hai, comments nahi bachte.
 - `.warden/PAUSE` hook ko poori tarah band karta hai. Guard `.warden/**` writes block karta hai, isliye agent
   khud PAUSE nahi bana sakta (known Bash patterns ke through); CI PAUSE ignore karta hai.
 - Pom-less repo (koi `pom.xml` root pe nahi) → tests "skipped (no pom.xml)", PASS. Gradle v0.1 mein nahi.
+- S002 sirf existing matcher ka rule kamzor hona aur catch-all ka open hona pakadta hai. **Naya specific matcher +
+  `permitAll` kabhi finding nahi** (legit: `/actuator/health`), chahe wo broad ho (`/api/**`) ya kisi protected
+  matcher se pehle aa ke use shadow kare. Matcher hi hata dena (rule `anyRequest()` pe gir jaata hai), Kotlin DSL,
+  `SecurityFilterChain` beans ka order, aur `access("permitAll")` jaise string rules bhi nahi pakde jaate.
+- S004 annotation ka **hona** dekhta hai, value nahi: `@PreAuthorize("hasRole('ADMIN')")` → `@PreAuthorize("permitAll()")`
+  nahi pakda jaata. Method/class naam se match hote hain (package ignore, symbol solver nahi): do packages mein
+  same simple class name ho toh ek dusre ko cover kar sakte hain. Parameter type badla → naya method (S004/S006 nahi).
+- Annotations simple naam se match hote hain (`@PreAuthorize` koi bhi package); meta-annotations
+  (`@IsAdmin` jo `@PreAuthorize` carry kare) nahi khule jaate.
+- P001 relaxed binding approximate hai (lowercase + `-` hata ke). Env vars, `SPRING_APPLICATION_JSON`, `@PropertySource`,
+  aur `src/main` ke bahar ki files (`src/test`, `config/application.yml`) nahi dekhi jaatin. Risky value ek file se dusri (`application-dev.yml`)
+  mein move ho toh nayi file mein naya maana jaata hai.
+- B001 sirf `pom.xml` dekhta hai: `.mvn/maven.config`, `.mvn/jvm.config`, `settings.xml`, parent pom (repo ke bahar),
+  `<includes>`/`<test>`/`<groups>` se tests narrow karna, ya `${prop}` jo ek level se zyada deep ho, nahi pakde jaate.
+  Command-line `-DskipTests` guard pakadta hai.
 - `SecretScrubber` regex-based hai: known shapes (Bearer, `password=`/`secret=`/`api_key=`, URL creds, AKIA, PEM)
   pakadta hai, arbitrary high-entropy strings nahi.
 - Maven wrapper: repo ka `mvnw.cmd` wrapper 3.3.4 + ek patch hai (`.Target[0]` null-index bug, fresh

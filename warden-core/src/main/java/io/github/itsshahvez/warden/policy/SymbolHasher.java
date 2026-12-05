@@ -11,10 +11,13 @@ import com.github.javaparser.printer.DefaultPrettyPrinter;
 import com.github.javaparser.printer.configuration.DefaultConfigurationOption;
 import com.github.javaparser.printer.configuration.DefaultPrinterConfiguration;
 import com.github.javaparser.printer.configuration.DefaultPrinterConfiguration.ConfigOption;
+import io.github.itsshahvez.warden.analyzer.build.PomSkipConfig;
+import io.github.itsshahvez.warden.analyzer.spring.SpringProperties;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -33,6 +36,8 @@ import java.util.stream.Collectors;
  * <ul>
  *   <li>{@code Class.method} (nested: {@code Outer.Inner.method}) → the method body(ies), all overloads;</li>
  *   <li>{@code Class} → the whole printed type;</li>
+ *   <li>{@code <file>:<entry>} → a {@code pom.xml} element path (B001) or an {@code application*} key (P001), see
+ *       {@link #hashEntry};</li>
  *   <li>a file path ({@code a/B.java}, or anything with {@code /}) → the LF-normalized file;</li>
  *   <li>not found → {@link #DELETED}.</li>
  * </ul>
@@ -60,13 +65,12 @@ public final class SymbolHasher {
 
     /** @param hintFile repo-relative file the symbol probably lives in; may be {@code null} */
     public String hash(String symbol, String hintFile) {
+        int colon = symbol.indexOf(':');
+        if (colon > 0) {
+            return hashEntry(symbol.substring(0, colon), symbol.substring(colon + 1));
+        }
         if (symbol.contains("/") || symbol.endsWith(".java")) {
-            Path f = root.resolve(symbol);
-            try {
-                return Files.isRegularFile(f) ? sha(Files.readString(f, StandardCharsets.UTF_8).replace("\r\n", "\n")) : DELETED;
-            } catch (IOException e) {
-                return DELETED;
-            }
+            return readFile(symbol).map(SymbolHasher::sha).orElse(DELETED);
         }
         String simple = lastTypeCandidate(symbol);
         if (hintFile != null && !hintFile.isBlank()) {
@@ -82,6 +86,43 @@ public final class SymbolHasher {
             }
         }
         return DELETED;
+    }
+
+    /**
+     * {@code <file>:<entry>}: a {@code pom.xml} element path ({@link PomSkipConfig}) → hash of path + value, so
+     * the same value under two paths hashes differently; an {@code application*} property key → hash of
+     * its value(s). Anything else, or entry not present → {@link #DELETED}.
+     */
+    private String hashEntry(String file, String entry) {
+        Optional<String> src = readFile(file);
+        if (src.isEmpty()) {
+            return DELETED;
+        }
+        if (file.equals("pom.xml") || file.endsWith("/pom.xml")) {
+            return PomSkipConfig.facts(src.get())
+                    .map(m -> m.get(entry))
+                    .map(v -> sha(entry + "=" + v))
+                    .orElse(DELETED);
+        }
+        if (SpringProperties.isPropertiesFile(file)) {
+            return SpringProperties.flatten(file, src.get())
+                    .map(m -> m.get(SpringProperties.canonical(entry)))
+                    .map(v -> sha(String.join("\n", v)))
+                    .orElse(DELETED);
+        }
+        return DELETED;
+    }
+
+    /** LF-normalized content of a repo-relative file; empty if missing, unreadable or not a valid path. */
+    private Optional<String> readFile(String rel) {
+        try {
+            Path f = root.resolve(rel);
+            return Files.isRegularFile(f)
+                    ? Optional.of(Files.readString(f, StandardCharsets.UTF_8).replace("\r\n", "\n"))
+                    : Optional.empty();
+        } catch (IOException | InvalidPathException e) {
+            return Optional.empty();
+        }
     }
 
     private Optional<String> hashIn(Path file, String symbol, String simple) {

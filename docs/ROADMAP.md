@@ -12,7 +12,7 @@ aur phase khatam hone pe commit karke `/clear` karo.
 | 4 | Surefire parsing + compress (agent-token-optimizer se reuse) |
 | 4.1 | Result cache (PASS+FAIL per tree), no-progress escalation, working-tree baseline |
 | 5a | `warden.yaml` policy, `warden-waivers.yaml` + `warden waive` (content-hash pinned, human-only), T001 rename pairing, guard `cd` tracking |
-| 5 | Spring/pom analyzers |
+| 5b | Spring Security (S001–S006), properties (P001), pom (B001) analyzers |
 | 6 | Benchmark |
 | last | `warden init` se SKILL.md generation |
 

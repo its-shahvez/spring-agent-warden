@@ -1,5 +1,9 @@
 package io.github.itsshahvez.warden.analyzer;
 
+import io.github.itsshahvez.warden.analyzer.build.PomTestSkipAnalyzer;
+import io.github.itsshahvez.warden.analyzer.spring.MethodSecurityAnalyzer;
+import io.github.itsshahvez.warden.analyzer.spring.PropertiesAnalyzer;
+import io.github.itsshahvez.warden.analyzer.spring.SecurityConfigAnalyzer;
 import io.github.itsshahvez.warden.analyzer.test.TestTamperAnalyzer;
 import io.github.itsshahvez.warden.model.ChangeSet;
 import io.github.itsshahvez.warden.model.Finding;
@@ -23,9 +27,10 @@ public final class StaticAnalysis {
         this.analyzers = List.copyOf(analyzers);
     }
 
-    /** All v0.1 analyzers available in this phase. */
+    /** All v0.1 analyzers. */
     public static StaticAnalysis defaults() {
-        return new StaticAnalysis(List.of(new TestTamperAnalyzer()));
+        return new StaticAnalysis(List.of(new TestTamperAnalyzer(), new SecurityConfigAnalyzer(),
+                new MethodSecurityAnalyzer(), new PropertiesAnalyzer(), new PomTestSkipAnalyzer()));
     }
 
     public Verdict run(ChangeSet changes) {
