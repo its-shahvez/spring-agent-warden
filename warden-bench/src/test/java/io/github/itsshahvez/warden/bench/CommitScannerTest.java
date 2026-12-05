@@ -87,8 +87,11 @@ class CommitScannerTest {
         assertThat(commits).extracting(n -> n.get("commit").asText()).containsExactlyElementsOf(sha);
         assertThat(commits).extracting(n -> n.get("status").asText())
                 .containsExactly("skipped-root", "block", "block", "timeout", "error");
-        assertThat(commits).extracting(n -> n.get("origin").asText())
-                .containsExactly("human", "human", "bot", "human", "human");
+        // Raw data only: no human/bot label at scan time (summarize classifies).
+        assertThat(commits).allSatisfy(n -> assertThat(n.has("origin")).isFalse());
+        assertThat(commits).extracting(n -> n.get("author").asText())
+                .containsExactly("Ann <Ann@example.com>", "Ann <Ann@example.com>",
+                        "dependabot[bot] <dependabot[bot]@example.com>", "Ann <Ann@example.com>", "Ann <Ann@example.com>");
         assertThat(commits.get(2).get("author").asText()).isEqualTo("dependabot[bot] <dependabot[bot]@example.com>");
         assertThat(commits.get(2).get("subject").asText()).isEqualTo("Bump spring-boot to 3.4.1");
         assertThat(commits.get(1).get("blocks").asInt()).isEqualTo(1);
@@ -162,14 +165,6 @@ class CommitScannerTest {
         assertThatThrownBy(() -> s.scan(new RepoList.Repo("demo", origin.toString(), null), 5, results))
                 .isInstanceOf(BenchException.class).hasMessageContaining("is not its own git repository");
         assertThat(basesSeen).isEmpty();
-    }
-
-    @Test
-    void originClassification() {
-        assertThat(CommitScanner.CommitInfo.origin("Jane <j@x>", "Fix login")).isEqualTo("human");
-        assertThat(CommitScanner.CommitInfo.origin("renovate[bot] <r@x>", "Update deps")).isEqualTo("bot");
-        assertThat(CommitScanner.CommitInfo.origin("Jane <j@x>", "Upgrade to Spring Boot 3.4")).isEqualTo("bot");
-        assertThat(CommitScanner.CommitInfo.origin("Jane <j@x>", "Regenerate with JHipster 8")).isEqualTo("bot");
     }
 
     private CommitScanner scanner() {

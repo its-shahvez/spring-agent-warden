@@ -15,7 +15,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.regex.Pattern;
 
 /**
  * Scans one repo: for each of the last N non-merge commits (oldest first), checks out the commit in
@@ -25,21 +24,12 @@ import java.util.regex.Pattern;
  */
 final class CommitScanner {
 
-    /** Author or subject matching this → "bot" (bots, generators, dependency bumps); otherwise "human". */
-    static final Pattern BOT = Pattern.compile("jhipster|bot|bump|dependabot|renovate|upgrade", Pattern.CASE_INSENSITIVE);
-
     static final String DEFAULT_REF = "refs/remotes/origin/HEAD";
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /** Raw commit data only; human/bot classification happens in {@link SummaryWriter}. */
     record CommitInfo(String sha, List<String> parents, String author, String subject) {
-        String origin() {
-            return origin(author, subject);
-        }
-
-        static String origin(String author, String subject) {
-            return BOT.matcher(author).find() || BOT.matcher(subject).find() ? "bot" : "human";
-        }
     }
 
     record Totals(int commits, int pass, int block, int error, int timeout, int skippedRoot) {
@@ -119,7 +109,6 @@ final class CommitScanner {
     private Map<String, Object> scanOne(RepoList.Repo repo, Path clone, CommitInfo c, BufferedWriter findingsOut) throws IOException {
         Map<String, Object> rec = new LinkedHashMap<>();
         rec.put("commit", c.sha());
-        rec.put("origin", c.origin());
         rec.put("author", c.author());
         rec.put("subject", c.subject());
         if (c.parents().isEmpty()) {

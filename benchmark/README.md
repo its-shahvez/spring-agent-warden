@@ -75,15 +75,20 @@ Options: `--repo <name>` (repeatable) / `--all`, `-n`, `--timeout <s>` (per comm
 ## Output (`benchmark/results/`)
 
 - `<name>.jsonl`: one line per finding (BLOCK and WARN) with `commit, rule, severity, file, line, symbol, message`.
-- `<name>.commits.jsonl`: one line per commit with `commit, origin, author, subject, status, wardenStatus,
+- `<name>.commits.jsonl`: one line per commit with `commit, author, subject, status, wardenStatus,
   findings, blocks, parseErrors, droppedOutsidePath, elapsedMs, error`. `status` is one of `pass | block | error | timeout | skipped-root`.
   `error` means warden exited without a report (its first stderr line is kept); `parseErrors` counts `T000` findings.
 - `<name>.meta.json`: URL, path filter, tip sha, N, timeout, warden git sha (`-dirty` if uncommitted changes), totals.
-- `SUMMARY.md`: runs; per-repo counts split **human vs bot/generated**; BLOCK findings per rule (human/bot);
-  errors and timeouts; and the **Triage** table (one row per BLOCK, with an empty Triage column).
+- `SUMMARY.md`: runs; per-repo counts split **human vs bot**, plus suspect-generated counts; BLOCK findings per rule
+  (human/bot, plus how many are suspect-generated); errors and timeouts; and the **Triage** table (one row per BLOCK,
+  with Origin and Suspect-generated columns and an empty Triage column).
 
-**Origin**: a commit is `bot` when its author or subject matches `jhipster|bot|bump|dependabot|renovate|upgrade`
-(case-insensitive), otherwise `human`.
+The scan stores raw author + subject only. `summarize` does the classification, so the rule can be changed and
+re-applied without rescanning:
+
+- **Origin**: `bot` when the author (`name <email>`) matches `dependabot|renovate|github-actions|jhipster-bot|\[bot\]`
+  (case-insensitive), otherwise `human`.
+- **Suspect-generated**: the subject matches `jhipster|bump|upgrade`. This is a separate column and never changes the origin.
 
 **Triage**: fill the last column with `TP` / `FP` (plus a few words). Re-running `summarize` keeps the filled-in
 values (matched by repo + commit + rule + location + symbol) and everything under "Suspected FP notes".
