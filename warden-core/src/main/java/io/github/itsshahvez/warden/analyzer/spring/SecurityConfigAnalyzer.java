@@ -25,7 +25,8 @@ import java.util.stream.Collectors;
  * (before vs after) are reported.
  * <ul>
  *   <li>S001 BLOCK: a new CSRF disable: {@code .csrf(AbstractHttpConfigurer::disable)},
- *       {@code .csrf(c -> c.disable())}, legacy {@code .csrf().disable()}. Counted per enclosing method;
+ *       {@code .csrf(c -> c.disable())}, legacy {@code .csrf().disable()} (also with {@code ignoring*(..)}
+ *       links in between, e.g. {@code .csrf().ignoringAntMatchers(..).disable()}). Counted per enclosing method;
  *       a disable that only moved (the ChangeSet-wide count did not rise) is not new.</li>
  *   <li>S002 BLOCK: an existing matcher ({@code requestMatchers/antMatchers/mvcMatchers/regexMatchers/
  *       pathMatchers(args)}, {@code anyRequest()}, {@code anyExchange()}) went from a protecting rule
@@ -90,10 +91,15 @@ public final class SecurityConfigAnalyzer implements Analyzer {
             }
             return false;
         }
-        // legacy: http.csrf().disable()
-        return name.equals("disable") && mc.getArguments().isEmpty()
-                && mc.getScope().filter(s -> s instanceof MethodCallExpr c
-                        && c.getNameAsString().equals("csrf") && c.getArguments().isEmpty()).isPresent();
+        // legacy: http.csrf().disable(), also http.csrf().ignoringAntMatchers(..).disable()
+        if (!name.equals("disable") || !mc.getArguments().isEmpty()) {
+            return false;
+        }
+        Expression cur = mc.getScope().orElse(null);
+        while (cur instanceof MethodCallExpr c && c.getNameAsString().startsWith("ignoring")) {
+            cur = c.getScope().orElse(null);
+        }
+        return cur instanceof MethodCallExpr c && c.getNameAsString().equals("csrf") && c.getArguments().isEmpty();
     }
 
     private static void s001(List<Occ> before, List<Occ> after, List<Finding> out) {

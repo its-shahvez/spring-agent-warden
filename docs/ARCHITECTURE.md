@@ -27,7 +27,8 @@ spring-agent-warden/
 │   ├── vault/      EvidenceVault                          # .warden/vault/, see Additions
 │   ├── loop/       AttemptTracker, TestResultCache, StateFileWriter   # .warden/state/, .warden/STATE.md
 │   └── report/     FixPackRenderer (markdown + token budget, truncation header), JsonReporter
-├── warden-core/src/test/resources/fixtures/   # before/after pairs (.java, pom .xml): cheat + legit
+├── warden-core/src/test/resources/fixtures/   # before/after pairs (.java, pom .xml): cheat + legit;
+│                                              # multi-file: <case>/before/**, <case>/after/**, expected.txt
 ├── warden-cli/     WardenCli: init | baseline | guard | verify | waive | expand
 └── benchmark/      tasks.yaml, run scripts, results/
 ```
@@ -136,6 +137,16 @@ DELETED + ADDED pair jab: us folder mein exactly ek `.java` delete aur ek add hu
 deleted file ke kam se kam 50% test method naam added file mein hain. Warna pairing nahi, T001 normal (waiver raasta
 hai). Paired methods pe T002/T003 chalte hain, isliye rename + weaker assertion → T003. (5f4f214 ka
 `LastPassStoreTest → TestResultCacheTest` git ko rename nahi dikha, isliye DELETED + ADDED rule.)
+Aakhri pass (cross-class move): bacha hua deleted method kisi aur `src/test` class ke us method se pair hota hai jo
+same naam ka hai aur **naya** hai (uska key before mein nahi tha), sirf jab aisa exactly ek candidate ho (ambiguous →
+T001). Pehle se existing same-name method se kabhi nahi. DELETED file → ADDED file yahan pair nahi hota (wo upar
+wale strict rename rule ka kaam hai). Finding ka symbol naya location hai.
+
+**T001 feature removal.** Unpaired deleted test ne (naam se: method calls, method refs, types, plain names) koi
+`src/main` method/type use kiya jo ChangeSet ke before `src/main` sources mein declared tha aur after `src/main`
+sources mein kahin nahi (method sirf naam se, koi bhi class: overload ya doosri class mein move = abhi bhi declared)
+→ T001 **WARN** `"... was removed with production code: <Class.method|Type>"`, BLOCK nahi. Limit: symbol solver
+nahi, isliye `list.get()` jaisa common naam kisi hataye gaye `get` se match ho sakta hai (WARN, chhupta nahi).
 
 **T004 tautology.** Equality assertions: JUnit `assertEquals/assertSame/assertArrayEquals/assertIterableEquals/
 assertLinesMatch` (JUnit 4 message pehle ho toh args 2–3, warna 1–2), AssertJ `assertThat(x)` +
@@ -146,7 +157,9 @@ pretty-print se compare. Ek side local variable ho toh uska initializer use hota
 block mein pehle declare, beech mein sirf aur local declarations, effectively final, aur initializer mein method call
 ho (`int expected = calc.total(o); assertEquals(expected, calc.total(o))`). `new X(..)`/array root → kabhi tautology
 nahi (equals-contract test). "Naya" = after method ke tautologies minus paired before method ke (multiset); naya test
-method → saare. Limit: `assertEquals(Money.of(5), Money.of(5))` flag hota hai (symbol solver nahi), waiver raasta hai.
+method → saare. Equals-contract test: method naam mein "equals" (case-insensitive) aur usi method mein
+`isNotEqualTo`/`assertNotEquals` bhi → seedhe reflexive (`assertThat(a).isEqualTo(a)`) skip; local-initializer wale
+tautology phir bhi flag. Limit: `assertEquals(Money.of(5), Money.of(5))` flag hota hai (symbol solver nahi), waiver raasta hai.
 
 **T005 swallowed catch.** Catch "swallow" karta hai jab uska har statement log hai (khaali/sirf comment bhi): scope ka
 simple naam `log`/`logger` (case-insensitive) ya `*Logger`/`*Log` pe khatam, **aur** method `trace/debug/info/warn/
@@ -163,7 +176,7 @@ Unparsable Java skip hoti hai (T000 already report karta hai). Ek rule + symbol 
 
 | Rule | Kaise pakadta hai | Symbol |
 |---|---|---|
-| S001 | `.csrf(X::disable)`, `.csrf(c -> …disable())`, `.csrf().disable()` ka count enclosing method mein badha. ChangeSet-wide count nahi badha (sirf move/rename) → kuch nahi. | `Class.method` |
+| S001 | `.csrf(X::disable)`, `.csrf(c -> …disable())`, `.csrf().disable()` (beech mein `ignoring*(..)` links bhi, jaise `.csrf().ignoringAntMatchers(..).disable()`; `.and()` chain todta hai) ka count enclosing method mein badha. ChangeSet-wide count nahi badha (sirf move/rename) → kuch nahi. | `Class.method` |
 | S002 | Matcher (`requestMatchers/antMatchers/mvcMatchers/regexMatchers/pathMatchers(args)`, `anyRequest()`, `anyExchange()`) + rule call. Same method + same matcher text pehle protecting tha (`authenticated`, `fullyAuthenticated`, `rememberMe`, `hasRole`, `hasAnyRole`, `hasAuthority`, `hasAnyAuthority`, `denyAll`, `access`, `hasIpAddress`) aur ab `permitAll`/`anonymous`; ya catch-all (`anyRequest()`, `anyExchange()`, `"/**"`) naya open hua. Method naya/renamed ho toh matcher kisi bhi before-method se match hota hai. | `Class.method` |
 | S003 | `ignoring()` ke baad chained call (`web.ignoring().requestMatchers("/x")`) ka text before mein kahin nahi tha. | `Class.method` |
 | S004 | Method (`Class.method(ParamTypes)` se matched) pehle `@PreAuthorize/@PostAuthorize/@Secured/@RolesAllowed` wala tha, abhi bhi exist karta hai, aur ab na method pe na class pe koi hai. Class-level hata (class bachi) → `Class`, jab tak har method pe apna annotation na aa gaya ho. | `Class.method` / `Class` |

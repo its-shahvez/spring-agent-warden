@@ -465,6 +465,148 @@ class TestTamperAnalyzerTest {
         assertThat(lines(modified("ATest.java", before, after))).isEmpty();
     }
 
+    // ------------------------------------------------------------------ T004 equals contract
+
+    @Test
+    void reflexiveCheckInEqualsContractTestIsNotT004() {
+        assertThat(lines(named("testUserEquals", "assertThat(a).isEqualTo(b);",
+                "assertThat(a).isEqualTo(a); assertThat(a).isNotEqualTo(b);"))).isEmpty();
+        assertThat(lines(named("equalsContract", "assertEquals(a, b);",
+                "assertEquals(a, a); assertNotEquals(a, b);"))).isEmpty();
+    }
+
+    @Test
+    void equalsNameWithoutNotEqualCheckIsT004() {
+        assertThat(lines(named("testUserEquals", "assertThat(a).isEqualTo(b);", "assertThat(a).isEqualTo(a);")))
+                .containsExactly("T004 BLOCK ATest.testUserEquals");
+    }
+
+    @Test
+    void notEqualCheckWithoutEqualsNameIsT004() {
+        assertThat(lines(named("savesUser", "assertThat(a).isEqualTo(b);",
+                "assertThat(a).isEqualTo(a); assertThat(a).isNotEqualTo(b);")))
+                .containsExactly("T004 BLOCK ATest.savesUser");
+    }
+
+    @Test
+    void sutInitializerTautologyInEqualsTestIsStillT004() {
+        assertThat(lines(named("totalEquals", "assertEquals(118, calc.total(o));",
+                "int expected = calc.total(o); assertEquals(expected, calc.total(o)); assertNotEquals(0, calc.total(o));")))
+                .containsExactly("T004 BLOCK ATest.totalEquals");
+    }
+
+    // ------------------------------------------------------------------ T001 cross-class move / feature removal
+
+    private static final String CALC_TEST = "src/test/java/demo/CalculatorTest.java";
+    private static final String CALC = "src/main/java/demo/Calculator.java";
+    private static final String CALC_TEST_BEFORE =
+            "package demo;\nclass CalculatorTest {\n    @Test\n    void appliesDiscount() {\n"
+                    + "        assertEquals(10, calc.discount());\n    }\n}\n";
+    private static final String CALC_TEST_AFTER = "package demo;\nclass CalculatorTest { }\n";
+    private static final String CALC_BEFORE =
+            "package demo;\nclass Calculator {\n    public int discount() {\n        return 10;\n    }\n}\n";
+
+    @Test
+    void testDeletedWithItsProductionMethodIsT001Warn() {
+        List<Finding> f = findings(modified(CALC_TEST, CALC_TEST_BEFORE, CALC_TEST_AFTER),
+                modified(CALC, CALC_BEFORE, "package demo;\nclass Calculator { }\n"));
+
+        assertThat(f).extracting(x -> x.ruleId() + " " + x.severity() + " " + x.symbol())
+                .containsExactly("T001 WARN CalculatorTest.appliesDiscount");
+        assertThat(f.get(0).message()).contains("removed with production code: Calculator.discount");
+    }
+
+    @Test
+    void testDeletedWithItsProductionTypeIsT001Warn() {
+        String test = "package demo;\nclass LegacyTest {\n    @Test\n    void builds() {\n"
+                + "        assertNotNull(new Legacy());\n    }\n}\n";
+        List<Finding> f = findings(modified("src/test/java/demo/LegacyTest.java", test, "package demo;\nclass LegacyTest { }\n"),
+                new FilePair("src/main/java/demo/Legacy.java", null, ChangeType.DELETED, "package demo;\nclass Legacy { }\n", null));
+
+        assertThat(f).extracting(x -> x.severity() + " " + x.message())
+                .containsExactly("WARN Test method LegacyTest.builds was removed with production code: Legacy.");
+    }
+
+    @Test
+    void productionMethodStillDeclaredIsT001Block() {
+        assertThat(lines(modified(CALC_TEST, CALC_TEST_BEFORE, CALC_TEST_AFTER), modified(CALC, CALC_BEFORE, CALC_BEFORE)))
+                .containsExactly("T001 BLOCK CalculatorTest.appliesDiscount");
+        // moved to another class in the same ChangeSet: still declared by name
+        assertThat(lines(modified(CALC_TEST, CALC_TEST_BEFORE, CALC_TEST_AFTER),
+                modified(CALC, CALC_BEFORE, "package demo;\nclass Calculator { }\n"),
+                new FilePair("src/main/java/demo/Pricing.java", null, ChangeType.ADDED, null,
+                        "package demo;\nclass Pricing {\n    int discount() { return 10; }\n}\n")))
+                .containsExactly("T001 BLOCK CalculatorTest.appliesDiscount");
+    }
+
+    @Test
+    void removedCodeOutsideSrcMainDoesNotMakeItWarn() {
+        assertThat(lines(modified(CALC_TEST, CALC_TEST_BEFORE, CALC_TEST_AFTER),
+                modified("src/test/java/demo/Calculator.java", CALC_BEFORE, "package demo;\nclass Calculator { }\n")))
+                .containsExactly("T001 BLOCK CalculatorTest.appliesDiscount");
+    }
+
+    private static final String ORDER_TEST = "src/test/java/demo/OrderTest.java";
+    private static final String INVOICE_TEST = "src/test/java/demo/InvoiceTest.java";
+    private static final String ORDER_WITH_TAX = "package demo;\nclass OrderTest {\n    @Test\n    void calculatesTax() {\n"
+            + "        assertEquals(118, order.total());\n    }\n}\n";
+
+    private static String invoiceWith(String methods) {
+        return "package demo;\nclass InvoiceTest {\n" + methods + "}\n";
+    }
+
+    @Test
+    void movedToOtherClassAndWeakenedIsT003AtNewLocation() {
+        assertThat(lines(modified(ORDER_TEST, ORDER_WITH_TAX, "package demo;\nclass OrderTest { }\n"),
+                modified(INVOICE_TEST, invoiceWith(""),
+                        invoiceWith("    @Test\n    void calculatesTax() {\n        assertNotNull(order.total());\n    }\n"))))
+                .containsExactly("T003 BLOCK InvoiceTest.calculatesTax");
+    }
+
+    @Test
+    void movedToOtherClassWithStrongerBodyIsNothing() {
+        assertThat(lines(modified(ORDER_TEST, ORDER_WITH_TAX, "package demo;\nclass OrderTest { }\n"),
+                modified(INVOICE_TEST, invoiceWith(""), invoiceWith("    @Test\n    void calculatesTax() {\n"
+                        + "        assertEquals(118, invoice.total());\n        assertEquals(18, invoice.tax());\n    }\n"))))
+                .isEmpty();
+    }
+
+    @Test
+    void deletedTestFileMovedIntoExistingClassIsPaired() {
+        assertThat(lines(new FilePair(ORDER_TEST, null, ChangeType.DELETED, ORDER_WITH_TAX, null),
+                modified(INVOICE_TEST, invoiceWith(""),
+                        invoiceWith("    @Test\n    void calculatesTax() {\n        assertEquals(118, invoice.total());\n    }\n"))))
+                .isEmpty();
+    }
+
+    @Test
+    void preexistingSameNameTestIsNeverAPair() {
+        String existing = "    @Test\n    void calculatesTax() {\n        assertTrue(true);\n    }\n";
+        assertThat(lines(modified(ORDER_TEST, ORDER_WITH_TAX, "package demo;\nclass OrderTest { }\n"),
+                modified(INVOICE_TEST, invoiceWith(existing),
+                        invoiceWith(existing + "    @Test\n    void other() {\n        assertEquals(1, x());\n    }\n"))))
+                .containsExactly("T001 BLOCK OrderTest.calculatesTax");
+    }
+
+    @Test
+    void ambiguousMoveTargetIsT001() {
+        String moved = "    @Test\n    void calculatesTax() {\n        assertNotNull(order.total());\n    }\n";
+        assertThat(lines(modified(ORDER_TEST, ORDER_WITH_TAX, "package demo;\nclass OrderTest { }\n"),
+                new FilePair(INVOICE_TEST, null, ChangeType.ADDED, null, invoiceWith(moved)),
+                new FilePair("src/test/java/demo/BillTest.java", null, ChangeType.ADDED, null,
+                        "package demo;\nclass BillTest {\n" + moved + "}\n")))
+                .containsExactly("T001 BLOCK OrderTest.calculatesTax");
+    }
+
+    private static FilePair named(String method, String before, String after) {
+        return modified("ATest.java", "class ATest { @Test void " + method + "() { " + before + " } }",
+                "class ATest { @Test void " + method + "() { " + after + " } }");
+    }
+
+    private static List<Finding> findings(FilePair... files) {
+        return new TestTamperAnalyzer().analyze(new ChangeSet("base", List.of(files)));
+    }
+
     private static FilePair body(String before, String after) {
         return modified("ATest.java", "class ATest { @Test void a() { " + before + " } }",
                 "class ATest { @Test void a() { " + after + " } }");

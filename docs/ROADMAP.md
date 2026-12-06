@@ -16,6 +16,7 @@ aur phase khatam hone pe commit karke `/clear` karo.
 | 5c | T004 tautology + T005 swallowed catch (TestTamperAnalyzer), T005 > T003 precedence |
 | 6 | Benchmark |
 | 6a | False-positive benchmark on real history: `warden-bench` module (not in `warden.jar`), `benchmark/` (repos.txt, run.sh, results/SUMMARY.md with human triage). No analyzer changes |
+| 6b | TRIAGE FP fixes: T001 cross-class move + feature-removal WARN, T004 equals-contract, S001 chained `csrf().ignoring*().disable()`; FixtureTest multi-file layout |
 | last | `warden init` se SKILL.md generation |
 
 ## Notes

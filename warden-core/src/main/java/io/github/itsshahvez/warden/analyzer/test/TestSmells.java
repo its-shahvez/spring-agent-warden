@@ -84,8 +84,12 @@ final class TestSmells {
         if (m.getBody().isEmpty()) {
             return out;
         }
+        boolean equalsContract = isEqualsContractTest(m);
         for (MethodCallExpr call : m.getBody().get().findAll(MethodCallExpr.class)) {
             Expression[] pair = equalityPair(call);
+            if (pair != null && equalsContract && reflexive(pair[0], pair[1])) {
+                continue; // x.equals(x) clause of an equals-contract test, next to its not-equal checks
+            }
             if (pair != null && tautological(pair[0], pair[1], call)) {
                 out.add(new Tautology(PRINTER.print(call), call.getBegin().map(p -> p.line).orElse(0)));
             }
@@ -145,6 +149,22 @@ final class TestSmells {
             cur = mc.getScope().orElse(null);
         }
         return Optional.empty();
+    }
+
+    /**
+     * An equals-contract test: its name contains "equals" (any case) and it also checks inequality
+     * ({@code isNotEqualTo} / {@code assertNotEquals}). Only its directly reflexive assertions are exempt.
+     */
+    private static boolean isEqualsContractTest(MethodDeclaration m) {
+        return m.getNameAsString().toLowerCase(java.util.Locale.ROOT).contains("equals")
+                && m.getBody().get().findAll(MethodCallExpr.class).stream()
+                        .map(MethodCallExpr::getNameAsString)
+                        .anyMatch(n -> n.equals("isNotEqualTo") || n.equals("assertNotEquals"));
+    }
+
+    /** Both sides are the same expression as written (no local-initializer resolution). */
+    private static boolean reflexive(Expression expected, Expression actual) {
+        return PRINTER.print(unwrap(expected)).equals(PRINTER.print(unwrap(actual)));
     }
 
     private static boolean tautological(Expression expected, Expression actual, MethodCallExpr call) {

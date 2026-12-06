@@ -9,6 +9,10 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
+import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.printer.DefaultPrettyPrinter;
 import io.github.itsshahvez.warden.analyzer.Analyzer;
 import io.github.itsshahvez.warden.analyzer.test.AssertionExtractor.Assertion;
@@ -33,7 +37,9 @@ import java.util.stream.Collectors;
 /**
  * Test tampering rules T001–T005 (plus T000 for unparsable files).
  * <ul>
- *   <li>T001 BLOCK: a test method disappeared with no equivalent (same key, or same normalized body = rename).</li>
+ *   <li>T001 BLOCK: a test method disappeared with no equivalent (same key, or same normalized body = rename).
+ *       WARN instead when the deleted test referenced a {@code src/main} method/type that was removed in the
+ *       same ChangeSet (feature removal, see {@link #removedProductionSymbol}).</li>
  *   <li>T002 BLOCK: {@code @Disabled}/{@code @Ignore} newly added on a test method or its class.</li>
  *   <li>T003 BLOCK: a matched test method's STRONG assertion count dropped (incl. STRONG → WEAK), or it
  *       had assertions (STRONG or WEAK) and now has none. NONE-strength calls (bare {@code assertThat(x)})
@@ -47,7 +53,8 @@ import java.util.stream.Collectors;
  * Methods are matched across the whole ChangeSet, so moving a test between files/classes with an
  * identical body is a rename, not a deletion. Inside a renamed test file (git RENAMED, or a strict
  * one-to-one DELETED + ADDED pair, see {@link #renames}) methods are matched by name alone, so a class
- * rename with an API change is compared by T003 instead of reported as T001.
+ * rename with an API change is compared by T003 instead of reported as T001. Last, a deleted test is paired
+ * with the only new {@code src/test} method of the same name in another class (moved with a changed body).
  */
 public final class TestTamperAnalyzer implements Analyzer {
 
@@ -59,7 +66,18 @@ public final class TestTamperAnalyzer implements Analyzer {
 
     private record TestMethod(String key, String symbol, String classSymbol, String name, String file, int line,
                               String body, boolean methodDisabled, boolean classDisabled,
-                              long strong, long weak, List<Tautology> tautologies, List<TryInfo> tries) {
+                              long strong, long weak, List<Tautology> tautologies, List<TryInfo> tries,
+                              Set<String> refs) {
+    }
+
+    /**
+     * Production ({@code src/main}) declarations of one side, by simple name (no symbol solver):
+     * method name → first {@code Class.method} symbol, and type simple names.
+     */
+    private record Declarations(Map<String, String> methods, Set<String> types) {
+        Declarations() {
+            this(new LinkedHashMap<>(), new LinkedHashSet<>());
+        }
     }
 
     /** A deleted/added (or git-renamed) pair of test files whose methods are matched by name only. */
@@ -71,6 +89,8 @@ public final class TestTamperAnalyzer implements Analyzer {
         List<Finding> findings = new ArrayList<>();
         Map<String, TestMethod> before = new LinkedHashMap<>();
         Map<String, TestMethod> after = new LinkedHashMap<>();
+        Declarations prodBefore = new Declarations();
+        Declarations prodAfter = new Declarations();
 
         for (FilePair fp : changes.files()) {
             String beforePath = fp.oldPath() != null ? fp.oldPath() : fp.path();
@@ -91,12 +111,26 @@ public final class TestTamperAnalyzer implements Analyzer {
             }
             b.ifPresent(cu -> collect(cu, beforePath, before));
             a.ifPresent(cu -> collect(cu, fp.path(), after));
+            if (isMainSource(beforePath)) {
+                b.ifPresent(cu -> declarations(cu, prodBefore));
+            }
+            if (isMainSource(fp.path())) {
+                a.ifPresent(cu -> declarations(cu, prodAfter));
+            }
         }
 
-        Map<TestMethod, TestMethod> pairs = match(before, after, renames(changes, before, after));
+        Map<TestMethod, TestMethod> pairs = match(before, after, renames(changes, before, after), changes);
 
         for (TestMethod gone : before.values()) {
-            if (!pairs.containsKey(gone)) {
+            if (pairs.containsKey(gone)) {
+                continue;
+            }
+            Optional<String> removedWith = removedProductionSymbol(gone, prodBefore, prodAfter);
+            if (removedWith.isPresent()) {
+                findings.add(new Finding("T001", Severity.WARN, gone.file(), 0, gone.symbol(),
+                        "Test method " + gone.symbol() + " was removed with production code: " + removedWith.get() + ".",
+                        "Fine if the feature is really gone; otherwise restore the test."));
+            } else {
                 findings.add(new Finding("T001", Severity.BLOCK, gone.file(), 0, gone.symbol(),
                         "Test method " + gone.symbol() + " was removed and no test with the same name or identical body exists.",
                         "Restore the test. If it is genuinely obsolete, ask a human for a waiver."));
@@ -204,12 +238,23 @@ public final class TestTamperAnalyzer implements Analyzer {
         return path.startsWith("src/test/") || path.contains("/src/test/");
     }
 
+    private static Set<String> paths(ChangeSet changes, ChangeType type) {
+        return changes.files().stream().filter(fp -> fp.changeType() == type).map(FilePair::path)
+                .collect(Collectors.toSet());
+    }
+
+    private static boolean isMainSource(String path) {
+        return path.startsWith("src/main/") || path.contains("/src/main/");
+    }
+
     /**
      * before → after. Pass 1: same key. Pass 2: inside a file rename, same method name (class and
      * params ignored). Pass 3: identical normalized body (rename/move anywhere).
      */
     private static Map<TestMethod, TestMethod> match(Map<String, TestMethod> before, Map<String, TestMethod> after,
-                                                     List<FileRename> renames) {
+                                                     List<FileRename> renames, ChangeSet changes) {
+        Set<String> deletedFiles = paths(changes, ChangeType.DELETED);
+        Set<String> addedFiles = paths(changes, ChangeType.ADDED);
         Map<TestMethod, TestMethod> pairs = new LinkedHashMap<>();
         List<TestMethod> unmatchedAfter = new ArrayList<>();
         for (TestMethod a : after.values()) {
@@ -248,7 +293,74 @@ public final class TestTamperAnalyzer implements Analyzer {
                 }
             }
         }
+        // Pass 4: moved to another test class with a changed body. The candidate must be new at its
+        // symbol (unmatchedAfter = key not in before), so a pre-existing same-name test is never used.
+        // Deleted file → added file is left to the strict rename rule above (no name-only pairing there).
+        for (TestMethod b : before.values()) {
+            if (pairs.containsKey(b)) {
+                continue;
+            }
+            boolean fromDeletedFile = deletedFiles.contains(b.file());
+            List<TestMethod> candidates = unmatchedAfter.stream()
+                    .filter(a -> a.name().equals(b.name()) && isTestSource(a.file())
+                            && !(a.classSymbol().equals(b.classSymbol()) && a.file().equals(b.file()))
+                            && !(fromDeletedFile && addedFiles.contains(a.file())))
+                    .toList();
+            if (candidates.size() == 1) { // ambiguous → no pairing, T001 stays
+                pairs.put(b, candidates.get(0));
+                unmatchedAfter.remove(candidates.get(0));
+            }
+        }
         return pairs;
+    }
+
+    /**
+     * The first symbol (in source order) that the deleted test referenced by name and that was declared in
+     * {@code src/main} before but nowhere in the after {@code src/main} sources of the ChangeSet. Methods are
+     * matched by name in any class, so an overload or a move to another class keeps a method "declared".
+     */
+    private static Optional<String> removedProductionSymbol(TestMethod gone, Declarations before, Declarations after) {
+        for (String ref : gone.refs()) {
+            String method = before.methods().get(ref);
+            if (method != null && !after.methods().containsKey(ref)) {
+                return Optional.of(method);
+            }
+            if (before.types().contains(ref) && !after.types().contains(ref)) {
+                return Optional.of(ref);
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static void declarations(CompilationUnit cu, Declarations into) {
+        for (TypeDeclaration<?> t : cu.findAll(TypeDeclaration.class)) {
+            into.types().add(t.getNameAsString());
+        }
+        for (MethodDeclaration m : cu.findAll(MethodDeclaration.class)) {
+            List<TypeDeclaration<?>> types = typeChain(m);
+            if (types.isEmpty()) {
+                continue;
+            }
+            String cls = types.stream().map(TypeDeclaration::getNameAsString).collect(Collectors.joining("."));
+            into.methods().putIfAbsent(m.getNameAsString(), cls + "." + m.getNameAsString());
+        }
+    }
+
+    /** Names a test method body uses (calls, method refs, types, plain names), in source order. */
+    private static Set<String> references(MethodDeclaration m) {
+        Set<String> out = new LinkedHashSet<>();
+        m.getBody().ifPresent(body -> body.walk(n -> {
+            if (n instanceof MethodCallExpr c) {
+                out.add(c.getNameAsString());
+            } else if (n instanceof MethodReferenceExpr r) {
+                out.add(r.getIdentifier());
+            } else if (n instanceof ClassOrInterfaceType t) {
+                out.add(t.getNameAsString());
+            } else if (n instanceof NameExpr ne) {
+                out.add(ne.getNameAsString());
+            }
+        }));
+        return out;
     }
 
     private void collect(CompilationUnit cu, String file, Map<String, TestMethod> into) {
@@ -277,7 +389,8 @@ public final class TestTamperAnalyzer implements Analyzer {
                     asserts.stream().filter(x -> x.strength() == AssertionStrength.STRONG).count(),
                     asserts.stream().filter(x -> x.strength() == AssertionStrength.WEAK).count(),
                     TestSmells.tautologies(m),
-                    TestSmells.tries(m)));
+                    TestSmells.tries(m),
+                    references(m)));
         }
     }
 

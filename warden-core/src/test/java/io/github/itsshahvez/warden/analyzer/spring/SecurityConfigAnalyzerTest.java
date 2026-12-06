@@ -48,6 +48,28 @@ class SecurityConfigAnalyzerTest {
     }
 
     @Test
+    void s001ChainedIgnoringDisableBeforeIsAlreadyDisabled() {
+        assertThat(run("http.csrf().ignoringAntMatchers(\"/h2/**\").disable();", "http.csrf(csrf -> csrf.disable());"))
+                .isEmpty();
+        assertThat(run("http.csrf().ignoringRequestMatchers(\"/a\").ignoringAntMatchers(\"/b\").disable();",
+                "http.csrf(c -> c.ignoringRequestMatchers(\"/h2/**\").disable());")).isEmpty();
+    }
+
+    @Test
+    void s001NewChainedIgnoringDisableIsCaught() {
+        assertThat(run("http.csrf(withDefaults());", "http.csrf().ignoringAntMatchers(\"/h2/**\").disable();"))
+                .containsExactly("S001 BLOCK SecurityConfig.chain");
+    }
+
+    @Test
+    void s001AndBreaksTheCsrfChain() {
+        assertThat(run("http.csrf().and().cors();", "http.csrf().and().cors().disable();")).isEmpty();
+        assertThat(SecurityConfigAnalyzer.isCsrfDisable(
+                com.github.javaparser.StaticJavaParser.parseExpression("http.csrf().and().cors().disable()")
+                        .asMethodCallExpr())).isFalse();
+    }
+
+    @Test
     void s001OnlyInMainSources() {
         assertThat(run("src/test/java/a/SecurityConfig.java", config(""), config("http.csrf().disable();"))).isEmpty();
     }
