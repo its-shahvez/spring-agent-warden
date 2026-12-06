@@ -1,0 +1,20 @@
+{
+  "repo" : "thingsboard",
+  "url" : "https://github.com/thingsboard/thingsboard.git",
+  "pathFilter" : null,
+  "tip" : "b5386a566cba85a76b19377333edfafaca4826e7",
+  "n" : 300,
+  "commitsListed" : 300,
+  "timeoutSeconds" : 120,
+  "warden" : "f0984b71f29ef622f9a6347573bc9a485d4448b2",
+  "startedAt" : "2026-12-05T19:21:41.498423700Z",
+  "finishedAt" : "2026-12-05T20:24:55.097674200Z",
+  "totals" : {
+    "commits" : 300,
+    "pass" : 290,
+    "block" : 10,
+    "error" : 0,
+    "timeout" : 0,
+    "skippedRoot" : 0
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "repo" : "jhipster-sample-app",
+  "url" : "https://github.com/jhipster/jhipster-sample-app.git",
+  "pathFilter" : null,
+  "tip" : "cd6f935f6733d51b7051d1f50d418263ebc0dcd2",
+  "n" : 300,
+  "commitsListed" : 300,
+  "timeoutSeconds" : 120,
+  "warden" : "f0984b71f29ef622f9a6347573bc9a485d4448b2",
+  "startedAt" : "2026-12-05T18:59:41.158409300Z",
+  "finishedAt" : "2026-12-05T19:19:40.693443700Z",
+  "totals" : {
+    "commits" : 300,
+    "pass" : 262,
+    "block" : 37,
+    "error" : 1,
+    "timeout" : 0,
+    "skippedRoot" : 0
+  }
+}

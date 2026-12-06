@@ -1,0 +1,20 @@
+{
+  "repo" : "spring-boot-actuator",
+  "url" : "https://github.com/spring-projects/spring-boot.git",
+  "pathFilter" : "module/spring-boot-actuator",
+  "tip" : "95d5c2990298404e74842a485a9062541c86a712",
+  "n" : 300,
+  "commitsListed" : 62,
+  "timeoutSeconds" : 120,
+  "warden" : "f0984b71f29ef622f9a6347573bc9a485d4448b2",
+  "startedAt" : "2026-12-05T18:43:37.561770700Z",
+  "finishedAt" : "2026-12-05T18:59:29.225071200Z",
+  "totals" : {
+    "commits" : 62,
+    "pass" : 54,
+    "block" : 6,
+    "error" : 0,
+    "timeout" : 2,
+    "skippedRoot" : 0
+  }
+}
