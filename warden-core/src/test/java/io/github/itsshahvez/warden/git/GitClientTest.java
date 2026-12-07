@@ -7,7 +7,10 @@ import io.github.itsshahvez.warden.model.ChangeType;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -39,12 +42,31 @@ class GitClientTest {
     }
 
     @Test
-    void timeoutKillsGitAndReports() {
+    void timeoutKillsGitAndReports() throws Exception {
         TestRepo repo = TestRepo.init(tmp);
+        List<Process> started = new CopyOnWriteArrayList<>();
+        // stdin stays open, so `hash-object --stdin` (emptyTreeSha) waits forever: the timeout always fires,
+        // on every OS, whatever the process start-up time. rev-parse in open() does not read stdin.
+        GitClient git = GitClient.open(repo.dir, "git", Duration.ofSeconds(2), repo.env, true, started::add);
 
-        assertThatThrownBy(() -> GitClient.open(repo.dir, "git", Duration.ofMillis(1), repo.env))
+        assertThatThrownBy(git::emptyTreeSha)
                 .isInstanceOf(GitException.class)
                 .hasMessageContaining("timed out");
+
+        Process hung = started.getLast();
+        // destroyForcibly() is asynchronous: wait for the kill to land (a surviving process fails this).
+        hung.waitFor(10, TimeUnit.SECONDS);
+        assertThat(hung.isAlive()).isFalse();
+    }
+
+    @Test
+    void defaultClientClosesStdin() {
+        TestRepo repo = TestRepo.init(tmp);
+        // The default path (stdin closed) must let `hash-object --stdin` see EOF and finish at once;
+        // with stdin left open it would hang until the timeout.
+        GitClient git = GitClient.open(repo.dir, "git", GitClient.DEFAULT_TIMEOUT, repo.env);
+
+        assertThat(git.emptyTreeSha()).isEqualTo("4b825dc642cb6eb9a060e54bf8d69288fbee4904");
     }
 
     @Test
