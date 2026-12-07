@@ -16,7 +16,7 @@ import picocli.CommandLine.Command;
 @Command(
         name = "warden",
         mixinStandardHelpOptions = true,
-        version = "warden 0.1.0-SNAPSHOT",
+        version = "warden 0.1.0",
         description = "Catches AI-agent test cheating and Spring Security downgrades.",
         subcommands = {BaselineCommand.class, GuardCommand.class, VerifyCommand.class, ExpandCommand.class,
                 WaiveCommand.class})

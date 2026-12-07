@@ -17,6 +17,7 @@ aur phase khatam hone pe commit karke `/clear` karo.
 | 6 | Benchmark |
 | 6a | False-positive benchmark on real history: `warden-bench` module (not in `warden.jar`), `benchmark/` (repos.txt, run.sh, results/SUMMARY.md with human triage). No analyzer changes |
 | 6b | TRIAGE FP fixes: T001 cross-class move + feature-removal WARN, T004 equals-contract, S001 chained `csrf().ignoring*().disable()`; FixtureTest multi-file layout |
+| 7 | v0.1.0 release prep: user-facing README, LICENSE (MIT), CHANGELOG, GitHub Actions CI (ubuntu + windows), version 0.1.0 |
 | last | `warden init` se SKILL.md generation |
 
 ## Notes
@@ -36,6 +37,7 @@ aur phase khatam hone pe commit karke `/clear` karo.
 - Phase 3 ke baad Warden ko isi repo pe on karo (dogfooding).
 - v0.2: Maven plugin, SARIF output, PIT.
 - v0.2: `src/test/resources` expected-data tampering rule.
+- v0.2: SummaryWriter: triage labels ko TRIAGE.md se (commit+rule+symbol) bhi padho, taaki partial summarize label na giraye.
 - v0.2: background baseline test run at SessionStart. Abhi: pre-session failing test + agent edits elsewhere →
   still blocked. Workaround: `.warden/PAUSE`.
 - Hooks `"$CLAUDE_PROJECT_DIR/.warden/bin/warden.jar"` chalate hain, `target/` wala jar nahi. Har phase ke
