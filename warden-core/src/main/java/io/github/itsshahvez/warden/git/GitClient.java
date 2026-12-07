@@ -17,6 +17,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /**
@@ -31,12 +32,19 @@ public final class GitClient {
     private final Duration timeout;
     private final Map<String, String> extraEnv;
     private final Path root;
+    /** Test seam only: false (the default) closes git's stdin right after start. */
+    private final boolean keepStdinOpen;
+    /** Test seam only: sees every started git process. */
+    private final Consumer<Process> onStart;
 
-    private GitClient(String gitExe, Duration timeout, Map<String, String> extraEnv, Path root) {
+    private GitClient(String gitExe, Duration timeout, Map<String, String> extraEnv, Path root,
+                      boolean keepStdinOpen, Consumer<Process> onStart) {
         this.gitExe = gitExe;
         this.timeout = timeout;
         this.extraEnv = extraEnv;
         this.root = root;
+        this.keepStdinOpen = keepStdinOpen;
+        this.onStart = onStart;
     }
 
     /** Opens the repository containing {@code dir}. */
@@ -46,9 +54,19 @@ public final class GitClient {
 
     /** Test seam: custom executable, timeout and extra environment (e.g. isolated git config). */
     static GitClient open(Path dir, String gitExe, Duration timeout, Map<String, String> extraEnv) {
+        return open(dir, gitExe, timeout, extraEnv, false, p -> { });
+    }
+
+    /**
+     * Test seam: {@code keepStdinOpen} leaves git's stdin open (a command that reads stdin then never
+     * finishes, which makes timeouts deterministic), {@code onStart} sees each started process.
+     */
+    static GitClient open(Path dir, String gitExe, Duration timeout, Map<String, String> extraEnv,
+                          boolean keepStdinOpen, Consumer<Process> onStart) {
         Objects.requireNonNull(dir, "dir");
+        Objects.requireNonNull(onStart, "onStart");
         Map<String, String> env = Map.copyOf(extraEnv);
-        GitClient probe = new GitClient(gitExe, timeout, env, dir.toAbsolutePath());
+        GitClient probe = new GitClient(gitExe, timeout, env, dir.toAbsolutePath(), keepStdinOpen, onStart);
         List<String> args = List.of("rev-parse", "--show-toplevel");
         Result r = probe.exec(args);
         if (r.exit != 0) {
@@ -57,7 +75,7 @@ public final class GitClient {
             }
             throw failure(args, r);
         }
-        return new GitClient(gitExe, timeout, env, Path.of(r.outText().strip()));
+        return new GitClient(gitExe, timeout, env, Path.of(r.outText().strip()), keepStdinOpen, onStart);
     }
 
     /** Repository top-level directory. */
@@ -295,10 +313,9 @@ public final class GitClient {
         } catch (IOException e) {
             throw new GitException("git executable not found on PATH (tried '" + gitExe + "'): " + e.getMessage(), e);
         }
-        try {
-            p.getOutputStream().close();
-        } catch (IOException ignored) {
-            // nothing to send; git may already have exited
+        onStart.accept(p);
+        if (!keepStdinOpen) {
+            closeStdin(p);
         }
         CompletableFuture<byte[]> out = drain(p.getInputStream());
         CompletableFuture<byte[]> err = drain(p.getErrorStream());
@@ -315,6 +332,18 @@ public final class GitClient {
             throw new GitException("interrupted while running " + what, e);
         } catch (ExecutionException e) {
             throw new GitException("failed reading output of " + what, e.getCause());
+        } finally {
+            if (keepStdinOpen) {
+                closeStdin(p);
+            }
+        }
+    }
+
+    private static void closeStdin(Process p) {
+        try {
+            p.getOutputStream().close();
+        } catch (IOException ignored) {
+            // nothing to send; git may already have exited
         }
     }
 

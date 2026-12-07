@@ -6,13 +6,13 @@
   "n" : 300,
   "commitsListed" : 300,
   "timeoutSeconds" : 120,
-  "warden" : "f0984b71f29ef622f9a6347573bc9a485d4448b2",
-  "startedAt" : "2026-12-05T19:21:41.498423700Z",
-  "finishedAt" : "2026-12-05T20:24:55.097674200Z",
+  "warden" : "7c74ee2d83bbc4e923a3dd1e29ef397043616ea2-dirty",
+  "startedAt" : "2026-12-07T11:26:44.423339400Z",
+  "finishedAt" : "2026-12-07T12:04:42.938271700Z",
   "totals" : {
     "commits" : 300,
-    "pass" : 290,
-    "block" : 10,
+    "pass" : 293,
+    "block" : 7,
     "error" : 0,
     "timeout" : 0,
     "skippedRoot" : 0
